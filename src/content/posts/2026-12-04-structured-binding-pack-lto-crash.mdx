@@ -1,0 +1,116 @@
+---
+title: "A C++26 structured binding pack crashes GCC's LTO writer"
+slug: "structured-binding-pack-lto-crash"
+pubDate: 2026-12-04
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [gcc, lto, cpp26, structured-bindings]
+summary: "A structured binding pack in a function template stops GCC 16.1, 16.2 and trunk with an internal compiler error under -flto. It is GCC bug 123970, open since February. An index sequence avoids it; in lvgl26 that let LTO cover every file and saved 30,356 B more flash."
+draft: false
+relatedPosts: [gcc-16-2-toolchain-status, gcc-16-hands-on]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+Add `-flto` to a file with a C++26 structured binding pack in a function template, and GCC stops with an internal compiler error. It happens on GCC 16.1, 16.2 and on trunk of 28 November 2026. The same file builds and runs without `-flto`. The bug is [GCC bug 123970](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=123970), and it has been open since February.
+
+## In short
+
+- Three lines reproduce it: `auto [...x] = t;` in a function template, compiled with `-std=c++26 -flto`. No reflection and no other option is needed.
+- The crash comes while GCC writes the LTO object, so it stops the compile step, not the link. The error location is the end of the file, not the pack.
+- A pack in a `consteval` function is safe. A `constexpr` pack in an ordinary function template still crashes.
+- The fix that keeps LTO is to replace the pack by an index sequence, with `std::get` or with reflection. Both rewrites below build and run with `-flto`.
+
+## Three lines and the message
+
+[Comment 8](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=123970#c8) on the bug holds the smallest case I know of:
+
+```cpp
+struct S {};
+template <class T> void f(T t) { auto [...x] = t; }
+template void f(S);
+```
+
+I ran it on Compiler Explorer on 28 November with `-std=c++26 -flto -c`. GCC 16.1, GCC 16.2, GCC trunk (17.0.0 20261128) and ARM GCC 16.2.0 all print the same lines:
+
+```text
+during IPA pass: modref
+<source>:3:19: internal compiler error: tree code 'decltype_type' is not supported in LTO streams
+```
+
+With the same options, GCC 15.1 does not parse the pack at all, and Clang 22.1 compiles the three lines.
+
+The example below calls a function with every member of a struct through a pack. Without `-flto` it prints `area: 76800`. The link below compiles it with `-flto` and shows the crash. The error points at line 38, the closing brace of `main`, so it will not lead you to the pack in a large file.
+
+<GodboltEmbed id="bsY4zs46a" gccOnly gccLabel="GCC 16.2" title="A structured binding pack under -flto: the compiler crashes" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O2 -flto · shows the crash" />
+
+## Why the LTO writer stops
+
+Richard Biener filed the bug on 4 February from a libstdc++ test, `ext/iotaarray.cc`. [Comment 1](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=123970#c1) explains the crash. In a template, the variable that names the pack has a type that only the C++ front end knows: a pack expansion of a `decltype`. After instantiation the variable stays in the function's block with that type. The LTO writer streams only the trees that every language shares, so it stops there.
+
+Without `-flto` nothing reads the type of that variable, and the code is correct. [Comment 2](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=123970#c2), also by Biener, says the variable may be worth keeping for debug information, "but afterwards get rid of it". On 28 November the bug was NEW and unassigned, with no attachment.
+
+It is not a rare corner. Three later reports were closed as duplicates of 123970, among them [bug 127304](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=127304) by Chenyi Wang: "std::simd with -flto causes ICE". A fourth, [bug 124510](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=124510) by Arturs Zoldners, is a related open bug: a static pack gives a mangling conflict under `-flto`.
+
+## Where I hit it
+
+lvgl26 is written by Filip Sajdak, who runs this blog. It is a C++26 framework over the LVGL graphics library. The code behind its widget setters and local styles used structured binding packs, so with `-flto` every file with a widget stopped with this error. Its [research note](https://github.com/filipsajdak/lvgl26/blob/38d176157e23278070e7f58a45912316c67e05c3/docs/research/gcc-lto-pack-ice.md) reduced the crash to the three lines above. Comment 8 on the GCC bug, posted on 28 November, is the author's.
+
+The note measured why LTO is worth the trouble. On its Cortex-M4 test program, built with arm-none-eabi-g++ 16.2.0, LTO of the LVGL C files alone gave 268,548 B of flash. With the packs rewritten and LTO on every file, the program took 238,192 B: 30,356 B less. Without LTO the rewrite changed the flash size by 0 bytes. The lvgl26 change is [pull request 306](https://github.com/filipsajdak/lvgl26/pull/306), merged on 28 November as commit `fcd7e7b`.
+
+## The rewrite that keeps LTO
+
+The pack gives the members as a pack of variables. An index sequence gives them as a pack of function arguments, which the writer handles. For a tuple-like type, `std::get` does the indexing:
+
+```cpp
+// crashes with -flto:
+//   const auto& [... member] = values;
+//   return f(member...);
+template <class T, class F>
+auto call_with_elements(const T& values, F f) {
+  return [&]<std::size_t... I>(std::index_sequence<I...>) {
+    return f(std::get<I>(values)...);
+  }(std::make_index_sequence<std::tuple_size_v<T>>{});
+}
+```
+
+`std::apply` does the same in one call and builds with `-flto` too. The file also keeps a pack in a `consteval` function, checked by a `static_assert`. It builds, because nothing of a compile-time function reaches the LTO writer.
+
+<GodboltEmbed id="EePaYqxKv" gccOnly gccLabel="GCC 16.2" title="The same call through an index sequence and std::apply, with -flto" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O2 -flto · runs live" />
+
+A plain struct is not tuple-like, so `std::get` does not apply. Reflection lists its members, and the index sequence turns the list into arguments. This is the form lvgl26 took:
+
+```cpp
+template <class T>
+constexpr auto members_of_type =
+    std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+
+template <class T, class F>
+auto call_with_members(const T& values, F f) {
+  return [&]<std::size_t... I>(std::index_sequence<I...>) {
+    return f(values.[:members_of_type<T>[I]:]...);
+  }(std::make_index_sequence<members_of_type<T>.size()>{});
+}
+```
+
+<GodboltEmbed id="vKrTche4a" gccOnly gccLabel="GCC 16.2" title="The same call on a plain struct, through reflection, with -flto" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -freflection -O2 -flto · runs live" />
+
+Both programs print `area: 76800` on GCC 16.1, 16.2 and trunk with `-flto`. A `template for` loop over the members also builds, but it visits one member at a time. A single call with all members needs a pack.
+
+## What to do
+
+1. **Find the packs.** A pack is a name with `...` before it inside the brackets, also after other names, as in `[id0, ...ids]`. The error message will not name the line, so search:
+
+   ```sh
+   grep -rnE '\[[^]]*\.\.\.[[:space:]]*[A-Za-z_]' src include
+   ```
+
+   The pattern finds every form quoted in this post and in the bug. Leave packs in `consteval` functions alone. A `static constexpr` pack in an ordinary function template crashed GCC 16.2 in my run, like Biener's case in comment 1.
+2. **Rewrite them with an index sequence.** Use `std::apply` or `std::get` for tuple-like types and reflection for aggregates, as above. In lvgl26 the rewrite cost 0 bytes of flash without LTO.
+3. **Or take one file out of LTO.** Put `-fno-lto` after `-flto` for that file, and GCC writes a plain object. On GCC 16.2 the crashing example then builds and prints `area: 76800`. That file loses LTO, which is the price lvgl26 measured above.
+4. **Follow bug 123970.** If your case differs, add it as a comment there. Three new reports have already been closed as duplicates of it.
+
+The sources and all outputs are in [`posts/149-structured-binding-pack-lto`](https://github.com/wrocpp/cpp26-reflection-examples/tree/de30707b6f9eb6611a99410cba9f47fe25a24712/posts/149-structured-binding-pack-lto). Everything here ran on Compiler Explorer on 28 November 2026.
