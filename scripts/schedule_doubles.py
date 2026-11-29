@@ -247,6 +247,8 @@ INTENTIONAL_DOUBLES: dict[str, dict] = {
                    "why": "December safety roundup, beside the tidy-agent episode"},
     "2026-12-13": {"slug": "contracts-on-a-microcontroller", "hour": 16,
                    "why": "lvgl26 size finding on contracts, beside the RAII ffmpeg post"},
+    "2026-12-16": {"slug": "options-struct-links-every-setter", "hour": 16,
+                   "why": "lvgl26 size finding on options structs, beside the constexpr assembler flagship"},
 }
 
 
