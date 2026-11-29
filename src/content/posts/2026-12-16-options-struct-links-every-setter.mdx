@@ -1,0 +1,127 @@
+---
+title: "At -Os, an options struct links every setter"
+slug: "options-struct-links-every-setter"
+pubDate: 2026-12-16
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [embedded, api-design, designated-initializers, cpp26]
+summary: "A function that applies a struct of optional members tests each one at run time, so the linker keeps every setter. On ARM GCC 16.2 at -Os, setting one member kept six setters out of six. Naming the member as a template argument kept one. In lvgl26 that change was 34,024 B of flash."
+draft: false
+relatedPosts: [structured-binding-pack-lto-crash, tidy-agent-default-then-assign, define-aggregate]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+A program that set one property through an options struct linked all six setters of the widget. I built it with ARM GCC 16.2 at `-Os` for a Cortex-M4. The same program with the property named as a template argument linked one setter. In lvgl26, my C++26 layer over the LVGL graphics library, the same change to one line saved 34,024 B of flash.
+
+## In short
+
+- An apply function that reads an options struct at run time has one branch per member. Each branch calls a setter, so `--gc-sections` keeps every setter.
+- A template that takes the member names as template arguments calls only their setters.
+- At `-O2`, or with the apply function forced inline, GCC folded the branches of a small struct, and the struct form kept one setter too. At `-Os` it did not inline it.
+- In lvgl26 the struct form cost 34,024 B of flash and 3,600 B of RAM, most of it in contract checks. With the contract settings lvgl26 ships now, it still costs 15,392 B of flash.
+
+lvgl26 is written by Filip Sajdak, who runs this blog. Status: lvgl26 0.0.1 is a preview, builds with GCC 16.2 only, and its size numbers come from a Cortex-M4 run in QEMU.
+
+## What to do
+
+1. **Count the setters in the linked binary.** Run `nm -C` on the ELF and grep for the setter prefix. One property set should not bring in every setter of the type.
+2. **For size-bound code, pass the member names at compile time.** A pack of member pointers or names, as below, links only what the call names. Keep the options struct for code that is not size-bound, and document that it links every setter.
+3. **Do not trust an `-O2` test for an `-Os` build.** The demo below folds at `-O2` and keeps everything at `-Os`. Measure with the options you ship.
+
+## Two ways to set a dial
+
+The demo has six setters, declared `[[gnu::noipa]]` so that they stay calls, as the functions of a library in another file do. Each optional member carries its setter in its type:
+
+```cpp
+template <auto Setter>
+struct option {
+  std::optional<int> given;
+  constexpr option() = default;
+  constexpr option(int v) : given{v} {}
+};
+
+struct dial_options {
+  option<set_value> value{};
+  option<set_min> min{};
+  option<set_max> max{};
+  option<set_width> width{};
+  option<set_height> height{};
+  option<set_rotation> rotation{};
+};
+```
+
+The run-time form reads the struct. Which members the caller wrote is data, so every member gets a test and a call:
+
+```cpp
+void apply(widget* w, const dial_options& o) {
+  apply_one(w, o.value);   // if (o.value.given) set_value(w, *o.value.given);
+  apply_one(w, o.min);
+  // ... and so on for all six members
+}
+
+apply(w, {.value = v});
+```
+
+The compile-time form takes the members as template arguments. A partial specialization reads the setter out of the type of each member pointer:
+
+```cpp
+template <auto... Members>
+void set(widget* w, std::same_as<int> auto... values)
+  requires(sizeof...(Members) == sizeof...(values))
+{
+  (setter_of<decltype(Members)>::function(w, values), ...);
+}
+
+set<&dial_options::value>(w, v);
+set<&dial_options::min, &dial_options::max>(w, 0, v);
+```
+
+The assembly for the Cortex-M4 at `-Os` shows the difference. The `apply` function calls all six setters. The caller of the struct form writes a 48-byte struct on the stack and calls `apply`. The caller of the named form is one branch to `set_value`.
+
+<GodboltEmbed id="YP4PbcGEh" gccOnly gccLabel="ARM GCC 16.2" title="An options struct names every setter; a member name names one" gcc_subtitle="ARM GCC 16.2 · -std=c++26 -mcpu=cortex-m4 -mthumb -Os · assembly view" />
+
+The same file runs on x86-64 GCC 16.2 and prints the six calls the two forms make:
+
+<GodboltEmbed id="e64qzdTG8" gccOnly gccLabel="GCC 16.2" title="Both forms set the same properties" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -Os · runs live" />
+
+## What the linker kept
+
+Compiler Explorer shows assembly, not a linked program, so I linked three one-call programs locally. I used arm-none-eabi-g++ 16.2.0 with newlib, `-ffunction-sections -fdata-sections -Wl,--gc-sections`, and counted the setters with `nm`:
+
+| program | options | setters linked | text (B) |
+|---|---|---|---|
+| one member through the struct | `-Os` | 6 of 6 | 4,515 |
+| the same, `apply` marked `[[gnu::always_inline]]` | `-Os` | 1 | 4,212 |
+| one member by name | `-Os` | 1 | 4,212 |
+| each of the three | `-O2` | 1 | 4,212 |
+
+With one call site and a constant struct, inlining lets GCC see which members are empty and drop their branches. At `-Os` it does not inline a function that size, so the linker sees six live calls. I measured one call site only. A program with many call sites would copy a forced-inline `apply` into each before the branches fold.
+
+## What it cost in lvgl26
+
+lvgl26 has both forms. `dial.set({.value = v})` takes an aggregate with one member for each property of the widget, built by reflection. Its [apply function](https://github.com/filipsajdak/lvgl26/blob/3a23a478ca2593d4d6517e8d7854f6a4ae72cb15/include/lv/props.hpp#L1089-L1106) tests each member in a `template for` loop. The arc widget's instance alone is 6,298 B, and it stays a function of its own at `-Os`.
+
+The [research note](https://github.com/filipsajdak/lvgl26/blob/3a23a478ca2593d4d6517e8d7854f6a4ae72cb15/docs/research/size-vs-c.md) measured the change of one line in its Cortex-M4 test program, on 28 November with GCC 16.2 at `-Os`:
+
+| the task's line | flash (B) | RAM, data (B) |
+|---|---|---|
+| `dial.set({.value = v})` | 283,724 | 4,224 |
+| `dial.set<"value">(v)` | 249,700 | 624 |
+
+The note splits the 34,024 B in two parts. 262 symbols took 15,222 B, among them the arc's apply function and 2,788 B of local style setters. Contract records and their strings took 18,759 B in the program's own object. 98 of its 112 checks came from two contract assertions in the bind path, instantiated once for each member of the struct. Under GCC 16.2's default `enforce` semantic each check stores a record in a writable section. That is where the 3,600 B of RAM went.
+
+lvgl26 now ships contracts as `quick_enforce` and links `std::terminate` to newlib's abort function. With those settings the same note measured the struct form at 15,392 B more flash than the name. The RAM difference was zero.
+
+## Several names at once
+
+One name covers one property. [Pull request 303](https://github.com/filipsajdak/lvgl26/pull/303) added a list: `dial.set<"value", "range">(v, {0, 240})`. Each value has the type of the member of that name, an unknown name is a compile error, and only the named setters are linked. The PR measured that line at 249,392 B of text, on its own base. That is 256 B above the single name and 30,568 B of text below the struct form.
+
+[Pull request 307](https://github.com/filipsajdak/lvgl26/pull/307) fixed the next cost. A tree of widgets now calls the setter of a constant property inline with its value, as C does with `lv_arc_set_value(dial, 120)`. Over 0 to 16 extra label and arc pairs, the PR measured 223.5 B of text per pair before and 87.75 B after.
+
+The [measurements of 29 November](https://github.com/wrocpp/cpp26-reflection-examples/tree/96d26715a4e45da052e63b74c56a14fb51db81b0/posts/152-where-did-my-flash-go/RESULTS.md) repeat the program at lvgl26 commit `3a23a478`, with all six size fixes merged. A pair now takes 68.3 B of flash against 57.3 B in plain C. That slope is text plus data, from 4 to 16 pairs, so it differs from the PR's text-only figure. The whole program is 2,528 B above the same screen in C: on flash lvgl26 matches C and does not beat it. On heap a pair takes 453 B against 468 B in C as usually written, and 456 B in C with static texts.
+
+The examples, with the link commands and every output, are in [`posts/151-options-struct-links-every-setter`](https://github.com/wrocpp/cpp26-reflection-examples/tree/b328aa5896f5463694d43183353f7bcc6ffafcaa/posts/151-options-struct-links-every-setter). The Compiler Explorer runs and the local links ran on 29 November 2026. <PostLink slug="structured-binding-pack-lto-crash">The LTO crash</PostLink> was the other size fix of the same week. <PostLink slug="tidy-agent-default-then-assign">Designated initializers</PostLink> remain the way I build a value; this post is about the function that reads one.
