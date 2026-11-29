@@ -1,0 +1,223 @@
+---
+title: "Where did my flash go? Finding 36 KB in a C++ firmware"
+slug: "where-did-my-flash-go"
+pubDate: 2026-12-20
+author: filip-sajdak
+language: en
+kind: flagship
+audience: working-cpp
+tags: [embedded, tooling, size, cpp26]
+summary: "lvgl26's Cortex-M4 program was 39,252 B of flash larger than the same screen in C. Seven steps with binutils and four small scripts found where. After six fixes the gap is 2,528 B, and 2,304 B (0.99 %) with full LTO. The scripts, a sample firmware and their tests are in the examples."
+draft: false
+relatedPosts: [structured-binding-pack-lto-crash, contracts-on-a-microcontroller, options-struct-links-every-setter]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+The C++ version of a small screen took 283,724 bytes of flash on a Cortex-M4. The same screen written against LVGL's C API took 244,472. Seven steps with binutils found where the 39,252 extra bytes were. After six fixes the gap is 2,528 bytes. With full LTO on both programs, which one of the fixes made possible, it is 2,304 bytes, 0.99 % of the C program. This post is the method, step by step, with the command for each step and what it showed.
+
+## In short
+
+- Start with sizes per object and per section, not with the code. In lvgl26 one object held a 17,156-byte string pool, and those strings were function names, not code.
+- Sum the link map by object, then sort the symbols by size. The third-largest symbol in flash was one function of mine, 6,298 bytes, which called every setter of a widget.
+- A call graph estimates what one function keeps alive. Here it predicted 255 of the 262 symbols that the fix removed. Only the A/B build gives the number: 34,024 bytes.
+- Measure the fixed cost and the cost per widget apart. They had different causes and different fixes.
+- After the fixes lvgl26 matches C on flash and uses less heap per widget. It does not beat C on flash.
+
+lvgl26 is written by Filip Sajdak, who runs this blog. Status: lvgl26 is a 0.0.1 preview. It builds with GCC 16.2 only, and the numbers here come from its Cortex-M4 program run in QEMU.
+
+## What to do
+
+1. **Read sections before code.** Run `size -A` on each object and the map through a script that sums it by object. A big `.rodata.str1.1` or `.data` in your own object is a lead you can follow in a minute.
+2. **Change one thing per build and measure that build.** Call graphs and symbol lists say where to look. The size of a build with one change is the only number to quote.
+3. **Fit a line, not a point.** Build with 0, 4 and 16 copies of a widget. The intercept is your fixed cost and the slope is what each widget costs.
+4. **Gate on bytes.** Fail the build when flash grows by more than a set number of bytes. Size is deterministic, so a percent limit is too loose.
+
+The four scripts, a 392-byte sample firmware to try them on, and their tests are in [the examples repository](https://github.com/wrocpp/cpp26-reflection-examples/tree/96d26715a4e45da052e63b74c56a14fb51db81b0/posts/152-where-did-my-flash-go). The tests need no ARM toolchain.
+
+## The method on one object file
+
+Before the 250 KB firmware, here is the method on one file. The demo holds a 64-entry table twice, once without `const` and once with it. It also has a function template that reports its own name, instantiated three times:
+
+```cpp
+// Never written after start-up, but declared without const: .data
+constinit std::array<std::uint16_t, kSteps> ramp_in_ram = make_ramp();
+// The same values, declared const: .rodata, flash only
+extern const std::array<std::uint16_t, kSteps> ramp_in_flash = make_ramp();
+
+template <class T, std::size_t N>
+T at_or_report(const std::array<T, N>& values, std::size_t index, report_fn report) {
+  if (index < N) return values[index];
+  report(std::source_location::current().function_name());
+  return T{};
+}
+```
+
+Compiled for the Cortex-M4 with ARM GCC 16.2 at `-Os`, nm, readelf and strings show where each part went:
+
+| What | Section | Bytes |
+|---|---|---|
+| `ramp_in_ram` | `.data`: flash for the image, RAM for the copy | 128 flash, 128 RAM |
+| `ramp_in_flash` | `.rodata`: flash only | 128 |
+| each `at_or_report` instantiation | `.text` | 28 |
+| the three function names | `.rodata.str1.1` | 598 |
+
+Three instantiations are 84 bytes of code and 598 bytes of names. The names carry every template argument, and each instantiation stores its own. On x86-64 the same program prints 623 bytes, because `std::size_t` is spelled `long unsigned int` there.
+
+<GodboltEmbed id="aWqaoYbP7" compilerLabel="ARM GCC 16.2" title="One object file: a table in .data, the same table in .rodata, and the names of three instantiations" gcc_subtitle="armug1620 · -std=c++26 -mcpu=cortex-m4 -mthumb -Os -fno-exceptions · binary object with nm, readelf, strings" />
+
+<GodboltEmbed id="zbzMEzd8M" gccOnly gccLabel="GCC 16.2" title="The same file on x86-64, printing the names it stores" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -Os · runs live" />
+
+## The firmware and the result
+
+The firmware is the slice of lvgl26. It shows a title, a dial and a counter label bound to a state, and a coroutine task moves the dial three times. The C program builds the same screen with the same LVGL v9.6.0 calls. Both are built with arm-none-eabi GCC 16.2 at `-Os` and run in QEMU on an `mps2-an386` board. Flash is text plus data from `arm-none-eabi-size`, and heap is what each program prints.
+
+| | BEFORE (03496b8) | AFTER (3a23a478) | plain C |
+|---|---|---|---|
+| Flash, as the repository ships it | 283,724 | 247,000 | 244,472 |
+| Gap to C | +39,252 | +2,528 | |
+| Gap to C, full LTO on both | +40,264 | +2,304 (0.99 %) | |
+| RAM in `.data` | 4,224 | 192 | 184 |
+| Flash per extra label and arc | 188.3 | 68.3 | 57.3 |
+| Contract checks, flash / RAM | 22,784 / 4,032 | 364 / 0 | |
+| Home-directory paths in the ELF | 8 | 0 | |
+
+The BEFORE full-LTO row could not use LTO on the C++ file, because of a GCC 16.2 crash. <PostLink slug="structured-binding-pack-lto-crash">The 4 December post</PostLink> covers that bug and the rewrite that avoids it. All numbers come from builds I ran on 28 and 29 November 2026. [RESULTS.md](https://github.com/wrocpp/cpp26-reflection-examples/blob/96d26715a4e45da052e63b74c56a14fb51db81b0/posts/152-where-did-my-flash-go/RESULTS.md) in the examples lists them as rows 1 to 6, with the build of each.
+
+## Step 1: sizes per object
+
+The first command looks at the one object that lvgl26 adds, the compiled `slice.cpp`:
+
+```sh
+arm-none-eabi-size -A build/examples/mcu/CMakeFiles/slice.elf.dir/slice.cpp.obj
+```
+
+The sections, summed by kind:
+
+| `slice.cpp.obj` | text | rodata | of which `.rodata.str1.1` | data |
+|---|---|---|---|---|
+| BEFORE | 13,704 | 17,421 | 17,156 | 4,040 |
+| AFTER | 2,586 | 265 | 0 | 8 |
+
+A 17 KB string pool in an application with three widgets is not text a user sees. The strings tool showed what it was: function names with every template argument. The research note counted 97 of them in 16,448 bytes. They came from contract checks. GCC 16.2 stores a record and the full function name for every check in every instantiation. The records sit in `.data`, which is RAM.
+
+The string pool and the 4,040 bytes of `.data` explain 21 KB of the 39 KB. Most of those records exist only because of the function in step 3, so step 5 counts the same bytes again. <PostLink slug="contracts-on-a-microcontroller">The 13 December post</PostLink> follows it to the fix, which keeps the checks on for 364 bytes ([#302](https://github.com/filipsajdak/lvgl26/pull/302)).
+
+## Step 2: the link map, summed by object
+
+An object file shows what the compiler emitted. The linker drops unused sections and pulls members out of archives, so the map is where the final bytes are. `mapagg.py` sums a GNU ld map by object or archive and by kind of section. Given two maps, it prints the difference:
+
+```sh
+python3 tools/mapagg.py slice.map slice_c.map
+```
+
+```text
+source                                       kind                     A         B     B - A
+slice.cpp.obj                                rodata               19254         0    -19254
+slice.cpp.obj                                text                 13688         0    -13688
+arm_slice_c.c.obj                            bss                      0      6440     +6440
+slice.cpp.obj                                bss                   6432         0     -6432
+liblvgl.a                                    text                221056    216528     -4528
+```
+
+Both maps come from the same build, so A is lvgl26 and B is the C program. The last line is the lead: lvgl26 linked 4,528 more bytes of LVGL. LVGL is the same library in both programs. Something in my code reached LVGL functions that the C program never needs.
+
+The map has one trap. The linker merges string sections across objects, and the map lists the merged pool under the first object that contributes. After the fixes the map gives `slice.cpp.obj` 2,082 bytes of rodata, while the object holds 265; the rest is LVGL's strings. For an object's own strings, trust `size -A` from step 1.
+
+## Step 3: the largest symbols
+
+The next question is which functions. `nm` sorts the symbols by size:
+
+```sh
+arm-none-eabi-nm -S --size-sort -r -C slice.elf | head
+```
+
+Skip the buffers in `.bss` and the linker's own symbols, such as `__stack_top`. In the BEFORE build the third-largest symbol in flash was a function template of mine, 6,298 bytes (0x189a). These are the four largest in flash, with the addresses dropped and the long name cut:
+
+```text
+00002280 t glyph_bitmap
+00001be8 T lv_theme_default_init
+0000189a W void lv::detail::apply_set_props<lv::detail::fixed<4u>{char [4]{(char)97, (char)114, (char)99}}, void>(...)
+00001564 T lv_draw_sw_blend_image_to_rgb565_swapped
+```
+
+The characters 97, 114 and 99 spell `arc`.
+
+It applies an options struct to an arc. The struct has one optional member for each property, and the function tests every member at run time. A test that names a setter keeps that setter linked, even when no caller ever sets the member. One line in the task, `dial.set({.value = v})`, was its only caller. This happens at `-Os`, the size preset. At `-O2`, or with the function forced inline, GCC folds the call down to the one setter, as the 16 December post measures.
+
+## Step 4: what one function keeps alive
+
+Deleting a function also frees what only it calls. `closure.py` estimates that set from the disassembly. It builds a graph from the branches and from words that hold a function's address. Then it compares what the entry points reach with and without the function:
+
+```sh
+arm-none-eabi-objdump -d slice.elf > slice.dis
+arm-none-eabi-objdump -s -j .text -j .data slice.elf > slice.hex
+python3 tools/closure.py slice.dis --words slice.hex --match --root apply_set_props
+```
+
+```text
+roots: 1; reachable only through them: 255 symbols, 15088 bytes
+```
+
+The `--words` option matters. LVGL keeps callbacks in tables, and a function reached through a table has no branch pointing at it. Without the hex dump the script reported 247 symbols and 17,272 bytes, including functions that the fixed build still links.
+
+## Step 5: one change per build
+
+The estimate says where to cut. Only a build says what the cut saves. I changed the one line to `dial.set<"value">(v)`, which names the property at compile time, and built again. `symdiff.py` compares the two symbol tables:
+
+```text
+added 0 symbols, 0 bytes
+removed 262 symbols, 15222 bytes
+resized 6 symbols, -698 bytes
+```
+
+All 255 predicted symbols were gone, and 7 more that the graph had missed. Flash dropped by 34,024 bytes, though, not 15 KB. Another 18,759 bytes were contract records and their names in the slice object. The generic set had instantiated a checked template once for each member of the struct, and 98 of the 112 records came from those copies. A call graph cannot see bytes that are not code, which is why step 1 comes first.
+
+Each variant in the research changed one file or one flag. It was built, run in QEMU, and put back. lvgl26 now offers `set<"value", "range">(...)` for several properties at once ([#303](https://github.com/filipsajdak/lvgl26/pull/303)). <PostLink slug="options-struct-links-every-setter">The 16 December post</PostLink> shows why an options struct links every setter at `-Os`, and when it does not.
+
+## Step 6: fixed cost against cost per widget
+
+The slice has three widgets, so its numbers mix two things: what the library costs once and what each widget costs. A generator added N more label and arc pairs to both programs, for N = 0, 4 and 16:
+
+| | flash N = 0 / 4 / 16 | flash per pair | heap per pair |
+|---|---|---|---|
+| lvgl26 BEFORE | 283,724 / 285,096 / 287,356 | 188.3 | 453.3 |
+| lvgl26 AFTER | 247,000 / 247,312 / 248,132 | 68.3 | 453.3 |
+| plain C | 244,472 / 244,692 / 245,380 | 57.3 | 468.3 |
+
+The slope had its own cause, found with objdump on `main`. For each property, the mount copied a 20 to 24 byte constant to the stack and called a generic function with its address. C passes the value in a register and calls the setter. The fix calls a constant property's setter with its value, as C does ([#307](https://github.com/filipsajdak/lvgl26/pull/307)). Between the two states the slope went from 188.3 to 68.3 bytes per pair.
+
+The other fixes were build settings. A prefix map removed the home paths ([#304](https://github.com/filipsajdak/lvgl26/pull/304)). With [#306](https://github.com/filipsajdak/lvgl26/pull/306) lvgl26 compiles with `-flto`, which is what makes the full-LTO row possible. With [#305](https://github.com/filipsajdak/lvgl26/pull/305) a program can leave LVGL's flex layout out. The slice still uses flex, so that fix does not change its numbers.
+
+## Step 7: a size gate
+
+A size regression is silent. Nothing fails, and the flash fills up one change at a time. `sizegate.py` reads the output of `size` and compares it with a budget in bytes:
+
+```json
+{
+  "warn": 256, "block": 1024,
+  "baseline": {"slice.elf": {"flash": 247000, "ram": 73208}},
+  "gap": {"a": "slice.elf", "b": "slice_c.elf", "max": 3040}
+}
+```
+
+The gap check compares lvgl26 with the C program from the same build. A newer LVGL or compiler then moves both, and only a change of mine moves the gap. On the AFTER build every line passes. Fed the BEFORE build, all three block:
+
+```text
+BLOCK slice.elf flash: 283724 (+36724 against 247000)
+BLOCK slice.elf ram: 77240 (+4032 against 73208)
+BLOCK gap slice.elf - slice_c.elf: +39252 flash (max +3040)
+```
+
+lvgl26 has no such gate yet. Section 8 of its [research note](https://github.com/filipsajdak/lvgl26/blob/3a23a478ca2593d4d6517e8d7854f6a4ae72cb15/docs/research/size-vs-c.md) proposes one with these limits for the nightly Arm job. The note is dated 28 November, so its totals predate the six fixes.
+
+## Where lvgl26 is better than C, and where it is not
+
+On flash, lvgl26 now matches C; it does not beat it. The program is 2,528 bytes larger as shipped, and each label and arc pair costs 68.3 bytes against C's 57.3.
+
+On heap per widget it is lower: 453.3 bytes per pair against 468.3, because constant label text is not copied. With four style properties on every widget, at 16 pairs, lvgl26 used 8,636 bytes of heap. C that sets local styles on each widget used 10,140, so lvgl26 needs 15 % less. C that shares one style object used 8,836, only 2 % more than lvgl26.
+
+The repeating task costs more: a coroutine frame takes 128 bytes of LVGL's heap, where C's timer takes 36. The research note expects those 92 bytes to stay, because the library cannot size a coroutine frame at compile time.
+
+Episode 16 of the lvgl26 series, on 12 January, compares lvgl26 and the C program in full.

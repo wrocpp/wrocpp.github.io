@@ -249,6 +249,10 @@ INTENTIONAL_DOUBLES: dict[str, dict] = {
                    "why": "lvgl26 size finding on contracts, beside the RAII ffmpeg post"},
     "2026-12-16": {"slug": "options-struct-links-every-setter", "hour": 16,
                    "why": "lvgl26 size finding on options structs, beside the constexpr assembler flagship"},
+    # The method flagship of the lvgl26 size findings, after the contracts
+    # (13 Dec) and options-struct (16 Dec) posts it links.
+    "2026-12-20": {"slug": "where-did-my-flash-go", "hour": 16,
+                   "why": "size-method flagship, beside the from_chars short"},
 }
 
 
