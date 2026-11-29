@@ -1,0 +1,115 @@
+---
+title: "What a C++26 contract check costs on a microcontroller"
+slug: "contracts-on-a-microcontroller"
+pubDate: 2026-12-13
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [contracts, embedded, cpp26, gcc]
+summary: "With GCC 16.2 every enforced contract check keeps a 36-byte record in RAM and its full function name in flash. In lvgl26's Cortex-M4 slice, 112 checks cost 22,784 B of flash and 4,032 B of RAM. After the fixes, quick_enforce with terminate mapped to abort costs 364 B and no RAM."
+draft: false
+relatedPosts: [cpp26-contracts, contracts-check-that-acts, buzios-always-enforced-contract-label, structured-binding-pack-lto-crash]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+With GCC 16.2, every contract check that is compiled with the default `enforce` semantic keeps a 36-byte record in writable memory. On a microcontroller that is RAM. The record points at the full name of the function, template arguments included, which sits in flash. In the Cortex-M4 test program of lvgl26, 112 checks cost 22,784 bytes of flash and 4,032 bytes of RAM. After the fixes below, the checks stay on and cost 364 bytes of flash and no RAM.
+
+## In short
+
+- GCC 16.2 emits a 20-byte violation record and a 16-byte source location for each check, in `.data`. They hold only constants, yet they take RAM.
+- A check written in a function template gets one record for each instantiation. In lvgl26, one template made 98 of the 112 records.
+- The `quick_enforce` semantic keeps no record. Its call of `std::terminate` still links libstdc++'s exception run-time, about 10 KB, even under `-fno-exceptions`.
+- Mapping `std::terminate` to `abort` at link time removes that run-time. It is outside the standard, so it belongs in a bare-metal toolchain file.
+
+lvgl26 is written by Filip Sajdak, who runs this blog. Status: lvgl26 is a 0.0.1 preview. It builds with GCC 16.2 only, and the numbers here come from its Cortex-M4 program run in QEMU.
+
+## What to do
+
+1. **Count the records.** Compile one file with `-S` and count the `.Lcontract_violation` labels. Each one, with its source location, is 36 bytes of RAM under `enforce`.
+2. **Write the check outside the template.** Move a precondition that does not depend on the template arguments into a plain function, and the template calls it. GCC then keeps one record for it in each translation unit.
+3. **Pick the semantic per build.** On a device that cannot report a violation, build with `-fcontract-evaluation-semantic=quick_enforce`. If exceptions are off, also link with `-Wl,--defsym=_ZSt9terminatev=abort`. Then check with `nm` that `__cxa_throw` is gone.
+4. **Keep your home directory out of the firmware.** A check records its file name. Map the source directory with `-fmacro-prefix-map=<dir>=`, and the binary no longer depends on where it was built.
+
+## What GCC keeps for each check
+
+The first example has one precondition in a function template and four instantiations of it:
+
+```cpp
+template <int Scale>
+int scaled(int value)
+  pre(value >= 0)
+{
+  return value * Scale;
+}
+```
+
+Compile it with ARM GCC 16.2 for a Cortex-M4 at `-Os`, and the assembly has four records in the `.data` section. Each is a 20-byte `.Lcontract_violation` plus a 16-byte `.Lsrc_loc`. The strings in `.rodata.str1.1` hold the predicate once, the file name once, and four function names such as `int {anonymous}::scaled(int) [with int Scale = 2]`.
+
+<GodboltEmbed id="EjPrTWYoK" gccOnly gccLabel="ARM GCC 16.2" title="Four instantiations of a checked template keep four records in .data" gcc_subtitle="ARM GCC 16.2 · -std=c++26 -mcpu=cortex-m4 -mthumb -Os -fcontracts -fno-exceptions -g0 · assembly view" />
+
+The records hold only constants and addresses, but the sections are writable, so the startup code copies them into RAM. The lvgl26 slice follows the same arithmetic. Its 112 records of 36 bytes are 4,032 bytes, exactly the growth of its data section from the `ignore` build to the `enforce` build. The strings were larger. The slice's string pool was 17,156 bytes. Its [research note](https://github.com/filipsajdak/lvgl26/blob/3a23a478ca2593d4d6517e8d7854f6a4ae72cb15/docs/research/size-vs-c.md#2-contracts-on-in-a-release-build-at-near-zero-cost) counts 97 distinct function names in it, 16,448 bytes, the longest 279 characters. The note found no GCC 16.2 option that shortens the names or moves the records to flash.
+
+## A check in a template is a check per instantiation
+
+In the slice, 98 of the 112 records came from two `contract_assert` statements in one template, `bind_member`. It is instantiated once for each member that a run-time `set` can bind, and every instantiation got its own record and its own long name.
+
+The second example moves the check into a plain function that the template calls:
+
+```cpp
+void check_non_negative(int value)
+  pre(value >= 0)
+{
+}
+
+template <int Scale>
+int scaled(int value) {
+  check_non_negative(value);
+  return value * Scale;
+}
+```
+
+The assembly now has one record and one name, `void {anonymous}::check_non_negative(int)`, even though the call is inlined four times. GCC keeps a record for each function a check is written in, not for each place it ends up. An inline function in a header still gets one record in every translation unit that uses it. I checked that with two files.
+
+<GodboltEmbed id="hrjcc3vKP" gccOnly gccLabel="ARM GCC 16.2" title="The same check in a plain function keeps one record" gcc_subtitle="ARM GCC 16.2 · -std=c++26 -mcpu=cortex-m4 -mthumb -Os -fcontracts -fno-exceptions -g0 · assembly view" />
+
+lvgl26 did the same in [pull request 302](https://github.com/filipsajdak/lvgl26/pull/302). Measured on main just before that change, with `enforce`, the records went from 113 to 16. The checks moved to two plain functions; the code is in [props.hpp](https://github.com/filipsajdak/lvgl26/blob/38d176157e23278070e7f58a45912316c67e05c3/include/lv/props.hpp#L682-L691).
+
+## quick_enforce and the exception run-time
+
+The `quick_enforce` semantic stops the program at a violation without calling a handler. With it, the first example has no `.data` section and no strings at all. A failed check calls `__tu_terminate_wrapper()`, which calls `std::terminate()`.
+
+<GodboltEmbed id="rvae4hq8o" gccOnly gccLabel="ARM GCC 16.2" title="quick_enforce keeps no records and calls std::terminate" gcc_subtitle="ARM GCC 16.2 · -std=c++26 -mcpu=cortex-m4 -mthumb -Os -fcontracts -fno-exceptions -g0 -fcontract-evaluation-semantic=quick_enforce · assembly view" />
+
+In libstdc++, `std::terminate` lives in an object that pulls in the personality routine, the unwinder and the throw function. That happens even when the program is compiled with `-fno-exceptions`. Compiler Explorer cannot link for this target, so I linked the first example locally with arm-none-eabi-g++ 16.2.0 and newlib:
+
+| semantic | text | data | exception run-time symbols |
+|---|---|---|---|
+| `ignore` | 3,026 | 392 | 0 |
+| `enforce`, library handler | 15,061 | 552 | 47 |
+| `quick_enforce` | 14,697 | 408 | 47 |
+| `quick_enforce`, `terminate` = `abort` | 3,250 | 392 | 0 |
+
+The last row adds `-Wl,--defsym=_ZSt9terminatev=abort` to the link. The symbol `std::terminate` then resolves to newlib's `abort`, and four checks cost 224 bytes of text and no data. The programs were linked, not run.
+
+In the lvgl26 slice, `quick_enforce` added 196 symbols and 10,023 bytes of the exception run-time. Under `enforce` the test program had already kept the run-time out with a violation handler of its own, which prints the comment and calls `abort`. Pull request 302 put both options in the Arm toolchain file. A violated precondition still stops the program, and the test script checks that.
+
+Replacing `std::terminate` like this is outside the standard, because it is not a replaceable function. With exceptions off, `terminate` has nothing to do but stop. That makes the mapping a choice for the bare-metal toolchain, not for the library.
+
+| lvgl26 slice, over the `ignore` build | flash | RAM in `.data` |
+|---|---|---|
+| `enforce`, before the fixes | 22,784 | 4,032 |
+| `quick_enforce` with `abort`, before the fixes | 1,660 | 0 |
+| `quick_enforce` with `abort`, as shipped | 364 | 0 |
+
+The first two rows come from the [research note's table](https://github.com/filipsajdak/lvgl26/blob/3a23a478ca2593d4d6517e8d7854f6a4ae72cb15/docs/research/size-vs-c.md#the-semantic-for-each-build) of 28 November. The third row is from the [before and after measurements](https://github.com/wrocpp/cpp26-reflection-examples/tree/96d26715a4e45da052e63b74c56a14fb51db81b0/posts/152-where-did-my-flash-go/RESULTS.md) of 29 November, rows 1 and 5. The shipped slice also contains the `bind_member` change and a task that sets one property by name ([pull request 303](https://github.com/filipsajdak/lvgl26/pull/303)), so fewer checks are linked. The step from 1,660 to 364 bytes comes from those changes, not from the semantic.
+
+## The home directory in the firmware
+
+Each record points at its file name, and GCC writes the path the compiler saw. The lvgl26 slice held 8 strings with the builder's home directory, counted with `strings slice.elf | grep -c /Users/`. After the fixes it holds none ([row 6](https://github.com/wrocpp/cpp26-reflection-examples/tree/96d26715a4e45da052e63b74c56a14fb51db81b0/posts/152-where-did-my-flash-go/RESULTS.md)).
+
+Two changes did that. `quick_enforce` dropped the records and their paths. [Pull request 304](https://github.com/filipsajdak/lvgl26/pull/304) maps lvgl26's include directory with `-fmacro-prefix-map`. A build with `enforce` then stays free of the home directory, and two checkouts give the same binary. On Compiler Explorer the same option turns `/app/example.cpp` into `example.cpp` in the strings of the second example. Only the macro form is mapped; debug information keeps the real paths for the debugger.
+
+The earlier posts on contracts cover what the semantics mean: <PostLink slug="cpp26-contracts">the introduction</PostLink>, <PostLink slug="contracts-check-that-acts">checks that act</PostLink>, and <PostLink slug="buzios-always-enforced-contract-label">the enforced label under ignore</PostLink>. The lvgl26 numbers come from arm-none-eabi GCC 16.2.0 at `-Os`, measured on 28 and 29 November 2026. The 20 December post, "Where did my flash go?", walks through how they were measured. The examples, the link script and the outputs are in [`posts/150-contracts-on-a-microcontroller`](https://github.com/wrocpp/cpp26-reflection-examples/tree/c63435f69a36d40a19ef27ebe4911c5549bcb504/posts/150-contracts-on-a-microcontroller).
