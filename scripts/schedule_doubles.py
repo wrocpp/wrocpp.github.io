@@ -245,6 +245,8 @@ INTENTIONAL_DOUBLES: dict[str, dict] = {
     # beside the tidy-agent episode of the day.
     "2026-12-07": {"slug": "cpp-safety-state-of-the-union-december-2026", "hour": 16,
                    "why": "December safety roundup, beside the tidy-agent episode"},
+    "2026-12-13": {"slug": "contracts-on-a-microcontroller", "hour": 16,
+                   "why": "lvgl26 size finding on contracts, beside the RAII ffmpeg post"},
 }
 
 
