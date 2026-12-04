@@ -245,6 +245,10 @@ INTENTIONAL_DOUBLES: dict[str, dict] = {
     # beside the tidy-agent episode of the day.
     "2026-12-07": {"slug": "cpp-safety-state-of-the-union-december-2026", "hour": 16,
                    "why": "December safety roundup, beside the tidy-agent episode"},
+    # CppReflectUI episode 1, the pilot of the series, beside the coroutine
+    # cost post of the day.
+    "2026-12-11": {"slug": "cppreflectui-screens-the-compiler-checks", "hour": 16,
+                   "why": "CppReflectUI series episode 1, beside the coroutine cost post"},
     "2026-12-13": {"slug": "contracts-on-a-microcontroller", "hour": 16,
                    "why": "lvgl26 size finding on contracts, beside the RAII ffmpeg post"},
     "2026-12-16": {"slug": "options-struct-links-every-setter", "hour": 16,
