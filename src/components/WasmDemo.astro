@@ -1,0 +1,146 @@
+---
+/**
+ * A live WebAssembly demo that loads only when the reader asks for it.
+ *
+ * The page shows the fallback image and a "Run the demo" button. A click
+ * replaces the image with a lazy, sandboxed iframe of `src`. Nothing from
+ * the demo's host loads before that click. Without JavaScript the button
+ * stays hidden, and the fallback image and the "open in a new tab" link
+ * still show. Several demos on one page work independently.
+ *
+ * Usage in MDX:
+ *
+ *   import WasmDemo from '../../components/WasmDemo.astro';
+ *
+ *   <WasmDemo
+ *     src="https://cppreflectui.github.io/demo/bounce/"
+ *     title="The bouncing ball, built for WebAssembly"
+ *     height={720}
+ *     fallback="/media/cppreflectui/bounce.gif"
+ *     alt="A ball that falls, bounces lower each time and casts a shadow"
+ *   />
+ */
+interface Props {
+  /** The demo page. It is framed only after the click. */
+  src: string;
+  /** Names the demo: the iframe's title, the caption and the button's label. */
+  title: string;
+  /** The iframe's height in CSS pixels; its width is the column's. */
+  height: number;
+  /** An image shown until the click, and always without JavaScript. */
+  fallback: string;
+  /** The fallback image's alternative text. Defaults to the title. */
+  alt?: string;
+}
+const { src, title, height, fallback, alt = title } = Astro.props;
+---
+<figure class="wasm-demo" data-wasm-demo data-src={src} data-title={title} data-height={height}>
+  <div class="wasm-demo__stage">
+    <img class="wasm-demo__fallback" src={fallback} alt={alt} loading="lazy" decoding="async" />
+    <button type="button" class="wasm-demo__run" hidden aria-label={`Run the demo: ${title}`}>
+      Run the demo
+    </button>
+  </div>
+  <figcaption class="wasm-demo__caption">
+    <span class="wasm-demo__label">Experimental</span>
+    <span>{title}.</span>
+    <a href={src} target="_blank" rel="noopener">Open the demo in a new tab ↗</a>
+  </figcaption>
+</figure>
+
+<script>
+  function start(figure: HTMLElement) {
+    const stage = figure.querySelector<HTMLElement>('.wasm-demo__stage');
+    const { src, title, height } = figure.dataset;
+    if (!stage || !src) return;
+    const frame = document.createElement('iframe');
+    frame.src = src;
+    frame.title = title ?? 'Live demo';
+    frame.loading = 'lazy';
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    frame.className = 'wasm-demo__frame';
+    frame.style.height = `${height}px`;
+    stage.replaceChildren(frame);
+    figure.dataset.running = '';
+  }
+
+  for (const figure of document.querySelectorAll<HTMLElement>('[data-wasm-demo]')) {
+    const run = figure.querySelector<HTMLButtonElement>('.wasm-demo__run');
+    if (!run) continue;
+    run.hidden = false;
+    run.addEventListener('click', () => start(figure), { once: true });
+  }
+</script>
+
+<style>
+  .wasm-demo {
+    margin: 1.75rem 0;
+    max-width: 100%;
+  }
+  .wasm-demo__stage {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    background: var(--paper-2);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .wasm-demo__fallback {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0;
+  }
+  .wasm-demo__run {
+    position: absolute;
+    left: 50%;
+    bottom: 1.25rem;
+    transform: translateX(-50%);
+    font-family: "Quicksand", system-ui, sans-serif;
+    font-weight: 600;
+    font-size: 1rem;
+    padding: 0.6rem 1.2rem;
+    border: 1px solid var(--orange);
+    border-radius: 999px;
+    background: var(--orange);
+    color: var(--paper);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .wasm-demo__run:hover,
+  .wasm-demo__run:focus-visible {
+    background: var(--orange-hot);
+    border-color: var(--orange-hot);
+  }
+  .wasm-demo__run:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+  }
+  .wasm-demo__stage :global(.wasm-demo__frame) {
+    display: block;
+    width: 100%;
+    border: 0;
+    background: var(--paper);
+  }
+  .wasm-demo__caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.6rem;
+    margin-top: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+    overflow-wrap: anywhere;
+  }
+  .wasm-demo__label {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--orange);
+    border: 1px solid var(--orange);
+    border-radius: 4px;
+    padding: 0 0.35rem;
+  }
+</style>
