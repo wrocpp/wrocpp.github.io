@@ -335,7 +335,7 @@ html, body {
   font-weight: 500;
   letter-spacing: 0.10em;
   text-transform: uppercase;
-  color: var(--ink-faint);
+  color: var(--ink-muted);   /* 7.11:1 on --paper; --ink-faint was 3.29:1, below AA (4.5:1) */
 }
 
 /* ---------------- Defensive overrides ---------------- */
