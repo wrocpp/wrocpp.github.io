@@ -1,9 +1,10 @@
 public/media/cppreflectui/bounce.gif
 ====================================
 
-Source: site/media/bounce.gif of https://github.com/CppReflectUI/CppReflectUI at commit
-1bf40f5fab8afff46a03b4c3b72974acc13ce195, unchanged. A recording of the bouncing-ball scene,
-drawn by CppReflectUI. The repository's site/media/NOTICE.txt does not list it among the
+Source: bounce-poster.png is the first frame of site/media/bounce.gif of
+https://github.com/CppReflectUI/CppReflectUI at commit 1bf40f5fab8afff46a03b4c3b72974acc13ce195,
+converted to PNG with sips. A still of the bouncing-ball scene, drawn by CppReflectUI. The
+looping recording itself is not used on this site: it started moving before any click. The repository's site/media/NOTICE.txt does not list it among the
 pictures taken from others, so the repository's licence applies:
 
 MIT License

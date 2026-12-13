@@ -2,7 +2,8 @@
 /**
  * A live WebAssembly demo that loads only when the reader asks for it.
  *
- * The page shows the fallback image and a "Run the demo" button. A click
+ * The page shows a still fallback image (never an animation, so nothing moves
+ * before the reader asks) and a "Run the demo" button. A click
  * replaces the image with a lazy, sandboxed iframe of `src`. Nothing from
  * the demo's host loads before that click. Without JavaScript the button
  * stays hidden, and the fallback image and the "open in a new tab" link
@@ -16,8 +17,8 @@
  *     src="https://cppreflectui.github.io/demo/bounce/"
  *     title="The bouncing ball, built for WebAssembly"
  *     height={720}
- *     fallback="/media/cppreflectui/bounce.gif"
- *     alt="A ball that falls, bounces lower each time and casts a shadow"
+ *     fallback="/media/cppreflectui/bounce-poster.png"
+ *     alt="A still of the scene: a yellow ball above a green field under a blue sky"
  *   />
  */
 interface Props {
@@ -27,7 +28,7 @@ interface Props {
   title: string;
   /** The iframe's height in CSS pixels; its width is the column's. */
   height: number;
-  /** An image shown until the click, and always without JavaScript. */
+  /** A still image shown until the click, and always without JavaScript. */
   fallback: string;
   /** The fallback image's alternative text. Defaults to the title. */
   alt?: string;
@@ -74,6 +75,10 @@ const { src, title, height, fallback, alt = title } = Astro.props;
 
 <style>
   .wasm-demo {
+    /* Darker than --orange so that text and borders reach WCAG AA (4.5:1) on --paper:
+       4.96:1 for the accent, 6.26:1 for the hover state. */
+    --wasm-accent: #c2410c;
+    --wasm-accent-hot: #a83708;
     margin: 1.75rem 0;
     max-width: 100%;
   }
@@ -101,17 +106,17 @@ const { src, title, height, fallback, alt = title } = Astro.props;
     font-weight: 600;
     font-size: 1rem;
     padding: 0.6rem 1.2rem;
-    border: 1px solid var(--orange);
+    border: 1px solid var(--wasm-accent);
     border-radius: 999px;
-    background: var(--orange);
+    background: var(--wasm-accent);
     color: var(--paper);
     cursor: pointer;
     white-space: nowrap;
   }
   .wasm-demo__run:hover,
   .wasm-demo__run:focus-visible {
-    background: var(--orange-hot);
-    border-color: var(--orange-hot);
+    background: var(--wasm-accent-hot);
+    border-color: var(--wasm-accent-hot);
   }
   .wasm-demo__run:focus-visible {
     outline: 2px solid var(--ink);
@@ -138,8 +143,8 @@ const { src, title, height, fallback, alt = title } = Astro.props;
     font-size: 0.68rem;
     text-transform: uppercase;
     letter-spacing: 0.08em;
-    color: var(--orange);
-    border: 1px solid var(--orange);
+    color: var(--wasm-accent);
+    border: 1px solid var(--wasm-accent);
     border-radius: 4px;
     padding: 0 0.35rem;
   }
