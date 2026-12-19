@@ -1,0 +1,74 @@
+---
+/**
+ * Pictures side by side, each with its own caption. They stack on a narrow screen.
+ *
+ * Usage in MDX:
+ *
+ *   import PictureRow from '../../components/PictureRow.astro';
+ *
+ *   <PictureRow
+ *     width={466}
+ *     height={466}
+ *     pictures={[
+ *       { src: '/media/a.png', alt: 'What the picture shows', caption: 'Before' },
+ *       { src: '/media/b.png', alt: 'What the other shows', caption: 'After' },
+ *     ]}
+ *   />
+ */
+interface Picture {
+  src: string;
+  /** What is seen in the picture, in a sentence. */
+  alt: string;
+  caption: string;
+}
+interface Props {
+  pictures: Picture[];
+  /** The pictures' own size in pixels; the browser scales them to the column. */
+  width: number;
+  height: number;
+}
+const { pictures, width, height } = Astro.props;
+---
+<div class="picture-row">
+  {pictures.map((picture) => (
+    <figure class="picture-row__item">
+      <img
+        class="picture-row__image"
+        src={picture.src}
+        alt={picture.alt}
+        width={width}
+        height={height}
+        loading="lazy"
+        decoding="async"
+      />
+      <figcaption class="picture-row__caption">{picture.caption}</figcaption>
+    </figure>
+  ))}
+</div>
+
+<style>
+  .picture-row {
+    --picture-gap: 1rem;
+    --picture-column: 14rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(var(--picture-column), 1fr));
+    gap: var(--picture-gap);
+    margin: 1.75rem 0;
+  }
+  .picture-row__item {
+    margin: 0;
+  }
+  .picture-row__image {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--paper-2);
+  }
+  .picture-row__caption {
+    margin-top: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+  }
+</style>
