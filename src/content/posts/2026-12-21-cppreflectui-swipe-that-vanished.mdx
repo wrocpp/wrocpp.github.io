@@ -1,0 +1,206 @@
+---
+title: "CppReflectUI: a swipe that vanished on a watch, and what LVGL's pointer said"
+slug: "cppreflectui-swipe-that-vanished"
+pubDate: 2026-12-21
+author: filip-sajdak
+language: en
+kind: flagship
+series: cppreflectui
+series_order: 2
+audience: working-cpp
+tags: [cpp26, lvgl, embedded, testing, ui, debugging]
+summary: "On an LVGL watch, a quick swipe back was sometimes ignored and left the face shifted. LVGL sends no swipe once a scroll has started, and a sliding page had made its holder scrollable. The fix is one line. A test that swipes at six moments and compares pictures proves it."
+draft: false
+relatedPosts: [cppreflectui-screens-the-compiler-checks, where-did-my-flash-go, contracts-on-a-microcontroller]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PictureRow from '../../components/PictureRow.astro';
+import PostVideo from '../../components/PostVideo.astro';
+import PostLink from '../../components/PostLink.astro';
+
+On a round watch display I swiped left to the quick settings and swiped back soon after. Sometimes the swipe back was ignored, and the face stood shifted left, half off the screen. The fix is one line. Finding the reason took about a day, three wrong theories and a printout of what LVGL knew about the finger.
+
+<PostVideo src="/media/cppreflectui/swipe-fault.mp4" poster="/media/cppreflectui/swipe-fault-poster.jpg" width={640} height={640} label="The real watch with the fault, on a build before the fix" description="A phone video of the real watch, 18 December 2026, on a build from before the fix: the face stands shifted far to the left, so only the right part of its green ring is on screen. A finger drags it right and the face comes back to the middle. It shows the shifted screen, not the ignored swipe." />
+
+<PictureRow width={466} height={466} pictures={[{ src: '/media/cppreflectui/swipe-1-face-before.png', alt: 'A round watch face on a dark background: the time 10:09, the date THU 10 DEC, and the numbers 6420 steps, 64 BPM and 82% battery, inside a green ring.', caption: 'The face at rest, drawn by the host build.' }, { src: '/media/cppreflectui/swipe-2-after-without-fix.png', alt: 'The same face shifted to the left: the first digit of the time and the left part of the green ring are cut off, and the right edge of the ring stands a little right of the middle.', caption: 'After a swipe left and a swipe back, with the fixes reverted in a working tree. The face stands shifted left.' }]} />
+
+## In short
+
+- Reproduce the fault as its user sees it before you explain it. A check of the state passed while the picture was shifted.
+- A fix with no test that fails without it is a guess.
+- A fault that depends on timing points at what overlaps in time. It does not prove a race.
+- Read the toolkit's own state before your own code. LVGL's pointer showed a scroll target in one run.
+- The cause is LVGL behaviour that any LVGL program can meet. The fix and the tests are CppReflectUI's.
+
+## About the project
+
+CppReflectUI is written by Filip Sajdak, who runs this blog. It is a C++26 library over LVGL, introduced in <PostLink slug="cppreflectui-screens-the-compiler-checks">episode 1</PostLink>.
+
+Status, from the [status page](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/site/status.html) at commit 4f962ca: version 0.2.0, a public preview. The watch example runs on one board, the Waveshare ESP32-S3-Touch-AMOLED-1.75. Nothing automated runs it on the board. Episode 1 said no real board had been tried, and that is no longer the status.
+
+Licence: MIT, as is LVGL. There is no fee per developer seat and no royalty per device.
+
+Every link to the repository below points at commit 4f962ca, the merge of pull request 411 on 18 December 2026.
+
+## The symptom
+
+The example is [examples/watch](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/examples/watch/main.cpp), nine screens of a watch on a round AMOLED of 466 pixels. An ESP32-S3 drives it, and so does a desktop window. A swipe left on the face opens the quick settings. A swipe right comes back.
+
+Most of the time that worked. When the swipe back came while the pages were still sliding, it was sometimes ignored, and the screen stayed shifted. Whether it happened depended on timing.
+
+## Three theories and no test
+
+The project's [CLAUDE.md](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/CLAUDE.md) records the three theories of that day. They were the deletion of a page, a race, and a late lift of the touch chip. Each fitted a fault that comes and goes. I had no test for any of them that failed for the reason I gave.
+
+None of them was refuted by argument. What ended them was one run that printed what LVGL held about the finger.
+
+## What LVGL's pointer held
+
+LVGL keeps the state of a pointer in a struct. The note names five fields. `scroll_obj` is the widget being scrolled, and `act_obj` is the one pressed. `gesture_sent` and `gesture_sum` say whether a swipe went out and how far the finger moved. The fifth is `wait_until_release`. The project reads them from `lvgl_private.h`, in a debug edit only, step by step through a press.
+
+During the lost swipes `scroll_obj` held a widget. In LVGL v9.6.0, the version the repository builds by default, that decides the outcome. This is the start of [`indev_gesture`](https://github.com/lvgl/lvgl/blob/v9.6.0/src/indev/lv_indev.c#L1832-L1836):
+
+```c
+static void indev_gesture(lv_indev_t * indev)
+{
+    LV_ASSERT(indev != NULL);
+    if(indev->pointer.scroll_obj) return;
+    if(indev->pointer.gesture_sent) return;
+```
+
+Once LVGL has chosen a widget to scroll, it sends no swipe for that press. The remaining question was why it chose one, since nothing on the watch's pages scrolls.
+
+## How LVGL picks a widget to scroll
+
+LVGL picks the widget in [`lv_indev_find_scroll_obj`](https://github.com/lvgl/lvgl/blob/v9.6.0/src/indev/lv_indev_scroll.c#L333-L362). It walks from the pressed widget up through its parents. It passes over a widget whose scrollable flag is off, and a new widget has that flag on ([`lv_obj.c`](https://github.com/lvgl/lvgl/blob/v9.6.0/src/core/lv_obj.c#L1499)). For each of the others it asks how far it could scroll in each direction.
+
+That distance comes from the children. [`lv_obj_get_scroll_right`](https://github.com/lvgl/lvgl/blob/v9.6.0/src/core/lv_obj_scroll.c#L239) takes the right edge of every child that is not hidden or floating. A child that reaches past the widget's edge gives it room to scroll.
+
+## The cause
+
+The pages of the watch sit in a holder, and a page slides in and out of it. During a slide one page lies partly outside the holder. LVGL reads that as content to scroll to.
+
+So a finger that moved during a slide scrolled the holder. LVGL then sent no swipe, and the screen stood shifted, as in the first picture.
+
+The same can happen in a plain LVGL program that animates a child past the edge of its parent while a finger is down. No plain LVGL program was written to show it for this post. That is what the source and the trace say. The project's CLAUDE.md states the rule: anything that can lie outside its parent, even for the length of an animation, makes that parent scrollable.
+
+## The fix is one line
+
+The code is in [`start_shown` in include/crui/shown.hpp](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/include/crui/shown.hpp#L1132-L1136), from [commit 19f4f18](https://github.com/CppReflectUI/CppReflectUI/commit/19f4f18d14d9c34db665c1c1dec1c596464644e0):
+
+```cpp
+  // A page that slides lies partly outside the holder, which LVGL takes for content to scroll to: a finger
+  // that moved then scrolled the holder, and LVGL sends no swipe once a scroll has started.
+  lv_obj_set_scrollable(c.holder, false);
+```
+
+The holder holds pages and has nothing of its own to scroll, so nothing is lost.
+
+## Two smaller faults beside it
+
+The same commit fixes a second fault. While a page leaves, a transparent widget called the glass lies over it and catches the clicks. A swipe that began on the glass reached nobody. The glass now passes the swipe to the page at the front, as LVGL does for a press on the page itself ([`glass_swiped_cb`](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/include/crui/shown.hpp#L1108-L1116)):
+
+```cpp
+inline void glass_swiped_cb(lv_event_t* e) {
+  auto& c = *static_cast<shown_core*>(lv_event_get_user_data(e));
+  shown_slot* front = front_slot(c);
+  if (front == nullptr) return;
+  // As LVGL does for a press on the page itself: the first widget from its root up that keeps gestures.
+  lv_obj_t* taker = front->holds->root(front->memory);
+  while (taker != nullptr && lv_obj_is_gesture_bubble(taker)) taker = lv_obj_get_parent(taker);
+  if (taker != nullptr) lv_obj_send_event(taker, LV_EVENT_GESTURE, lv_event_get_param(e));
+}
+```
+
+The third fault is in [commit bd31d0c](https://github.com/CppReflectUI/CppReflectUI/commit/bd31d0c9e67aa4bf1c3808aa059815989dfc5ef7). A transition has a range and a duration that follows the distance left. A page cut during one slide and asked back during another started from where it stood. When that place lay outside the new range, the duration was 0. The page stayed there, shifted by up to a slide. The fix is in [`turning_from`](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/include/crui/shown.hpp#L698). It was this line:
+
+```cpp
+return s.moving == next.step ? s.at : next.from;
+```
+
+and is now:
+
+```cpp
+const bool within = (std::int64_t{s.at} - next.from) * (std::int64_t{s.at} - next.to) <= 0;
+return s.moving == next.step && within ? s.at : next.from;
+```
+
+## A test that swipes at six moments
+
+A check of the state alone passed while the screen stood shifted. So the test ends with a picture. [`swipe_there_and_back`](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/examples/watch/main.cpp#L423-L438) swipes to the quick settings and back, and compares a capture of the screen with the face before:
+
+```cpp
+int swipe_there_and_back(crui::application& app, crui::pointer<>& finger, crui::obj screen) {
+  constexpr int waits[] = {settled, 25, 20, 15, 10, sliding};
+  current               = screen::face;
+  steps(app, settled);
+  const auto before = crui::encode_png(screen);
+  if (!before) return 3;
+  for (const int wait : waits) {
+    drag(app, finger, {across / 2, across / 2}, -1, 0, wait);
+    if (current.get() != screen::quick_settings) return 70;
+    drag(app, finger, {across / 2, across / 2}, 1, 0, settled);
+    if (current.get() != screen::face) return 71;
+    const auto after = crui::encode_png(screen);
+    if (!after || *after != *before) return 72;
+  }
+  return 0;
+}
+```
+
+The waits are counted in steps of 10 ms. The swipe back starts 400, 250, 200, 150, 100 and 50 ms after the finger lifts from the swipe there. The comment in the source says the second swipe comes while the pages of the first still slide.
+
+The exit code says which check failed. The developer ran it on a Mac during the work on the fix. With neither fix, the run ended with 72: the swipe back was taken, the state was right, and the picture was not. With the holder fix alone it ended with 71: a swipe back was lost, which is what the glass fix is for. With both fixes it ended with 0. Those runs are local and are in no CI log. They were not repeated for this post.
+
+## A random walk finds what an order misses
+
+The test that found the third fault is a random walk in [tests/shown_pictures.cpp](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/tests/shown_pictures.cpp#L195). Its name says what it checks:
+
+```text
+changes_at_any_moment_leave_one_page_and_a_drawing_display
+```
+
+It uses a fixed seed. Each of its 200 rounds makes four changes of page at random moments of a slide. Then it waits and checks that one page stands and LVGL draws again.
+
+CLAUDE.md records what it found: a page left at x=120 in round 47. The file already had a test that changes pages half way through a slide. A change that turns a page round within its own range works. Only a page cut in one slide and asked back in another lands outside the range.
+
+The example for this post is a model of that, not the library's code. A page has an x position. Four slides move it in from the right, in from the left, out to the left and out to the right. A hand-written turn-round passes in the broken version at every moment of the cut, and the program asserts that at compile time. A seeded walk over the four slides catches it, and the fixed version passes the same walk.
+
+<GodboltEmbed id="nYKfEbqGh" gccOnly gccLabel="GCC 16.2" title="A model of a page that stays shifted after a change of mind" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 · runs live" />
+
+In the model the walk finds the fault in round 4, at x=-287. Those numbers belong to the model and its generator. They say nothing about the library's round 47. The example is [in the examples repository](https://github.com/wrocpp/cpp26-reflection-examples/tree/60fef6e983e85ca95a5c41cbda67340dbef3aa13/posts/154-swipe-that-vanished).
+
+## The board proving it by itself
+
+The video at the top shows the fault under a real finger, on a build from before the fix. No video or capture of the fixed behaviour under a real finger exists, so the board proves the fix by driving and capturing itself. Its port can print what it sent to the panel and can move a finger on request, both over the USB console. The notes of the project describe the route in [section (e) of docs/research/e2e-tests.md](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/docs/research/e2e-tests.md).
+
+The byte `s` on the console asks for the screen. The board answers with a line `SCREEN-BEGIN 466 466`, then runs of equal pixels, then `SCREEN-END` and the number of runs. A run is eight hex digits: four for its length and four for the pixel in RGB565. So `FFFF0000` is a run of 65,535 black pixels. A line `w x0 y0 x1 y1 ms` moves a finger from the first point to the second in that time, and the board answers `TOUCH-END` when it has lifted.
+
+A Python tool, [tools/board_screen.py](https://github.com/CppReflectUI/CppReflectUI/blob/4f962caa380a3cd1153169dea49b3d28c7ec2ecf/tools/board_screen.py), drives both over one open port and writes PNG files. Opening the port resets the chip, so a run opens it once. This is the example from its own documentation:
+
+```sh
+python3 tools/board_screen.py /dev/cu.usbmodem1101 swipe:400,233,60,233,150 wait:1 screen:next.png
+```
+
+A frame is 434,312 bytes. The face came as 80,875 characters in 2.2 seconds. Of that, 0.7 seconds is the wait for the screen to be drawn whole. That is one measurement of one picture.
+
+<PictureRow width={466} height={466} pictures={[{ src: '/media/cppreflectui/swipe-board-1-face.png', alt: 'The watch face as captured from the board: the time 10:09, the date THU 10 DEC, the steps, heart rate and battery numbers, inside a green ring.', caption: 'The face, captured from the board over the console.' }, { src: '/media/cppreflectui/swipe-board-2-quick-settings.png', alt: 'The quick settings screen: four tiles named Wi-Fi, Silent, Torch and Flight, with Wi-Fi lit in green, and the line Turn, then press.', caption: 'The quick settings after a swipe left.' }]} />
+
+The build was 47bc02d4, which includes the fix. The run was a swipe left and then three swipes back, 1.5 s, 0.15 s and 0.05 s after the swipe there. Each capture of the face after a swipe back was byte-identical to the first one, 13,060 bytes each. The files were compared again with `cmp` for this post.
+
+## Limits
+
+- The exit codes 72, 71 and 0 come from runs on the developer's Mac. They are in no CI log, and the library was not run for this post.
+- The board run was one run. It was not repeated on a build without the fix, so no board capture of the fault exists. It shows that the board is right now, not that this test catches the fault there.
+- The finger of the board run was injected over the console. It skips the touch chip, so the run says nothing about how the chip reports a real finger.
+- The picture of the fault comes from the host build, from a working tree with the fixes reverted. It is not from a commit.
+- Round 47 and x=120 are the project's record. That test was not run for this post, and the model's round 4 is a different program.
+- The LVGL references are to v9.6.0, the version the repository builds by default. Which LVGL the board build uses was not checked, and the fault was not reproduced in a plain LVGL program.
+- The framebuffer dump was timed once.
+
+## What to try in your own LVGL program
+
+If a swipe goes missing, print the pointer's `scroll_obj` during the drag. A widget there means LVGL is scrolling it, and it sends no swipe for that press.
+
+If the widget is a container that only holds animated children, switch its scrollable flag off. Then test it the way a user would. Swipe at several moments of the animation, and compare a picture of the screen with the one before.
