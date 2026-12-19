@@ -1,0 +1,59 @@
+---
+/**
+ * A short video that never plays by itself: no autoplay, no loop, nothing loads before the
+ * reader presses play. The text under it describes what it shows, for readers who cannot play it.
+ *
+ * Usage in MDX:
+ *
+ *   <PostVideo src="/media/a.mp4" poster="/media/a.jpg" width={640} height={640}
+ *     label="Title of the video" description="One sentence on what is seen." />
+ */
+interface Props {
+  src: string;
+  poster: string;
+  width: number;
+  height: number;
+  /** Names the video for assistive technology. */
+  label: string;
+  description: string;
+}
+const { src, poster, width, height, label, description } = Astro.props;
+---
+<figure class="post-video">
+  <video
+    class="post-video__player"
+    controls
+    muted
+    playsinline
+    preload="none"
+    poster={poster}
+    width={width}
+    height={height}
+    aria-label={label}
+  >
+    <source src={src} type="video/mp4" />
+    <a href={src}>{label} (MP4)</a>
+  </video>
+  <figcaption class="post-video__caption">{description}</figcaption>
+</figure>
+
+<style>
+  .post-video {
+    --video-max: 24rem;
+    margin: 1.75rem 0;
+    max-width: var(--video-max);
+  }
+  .post-video__player {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--paper-2);
+  }
+  .post-video__caption {
+    margin-top: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--ink-muted);
+  }
+</style>

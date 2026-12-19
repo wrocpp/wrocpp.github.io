@@ -257,6 +257,8 @@ INTENTIONAL_DOUBLES: dict[str, dict] = {
     # (13 Dec) and options-struct (16 Dec) posts it links.
     "2026-12-20": {"slug": "where-did-my-flash-go", "hour": 16,
                    "why": "size-method flagship, beside the from_chars short"},
+    "2026-12-21": {"slug": "cppreflectui-swipe-that-vanished", "hour": 16,
+                   "why": "CppReflectUI series episode 2, beside the std::polymorphic short"},
 }
 
 
