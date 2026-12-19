@@ -28,3 +28,26 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+swipe-*.png (added 2026-12-19)
+==============================
+
+Four 466 x 466 pictures of the watch example of https://github.com/CppReflectUI/CppReflectUI,
+made by its owner for the post "CppReflectUI: a swipe that vanished on a watch, and what LVGL's pointer said". The repository's
+licence applies (MIT, as above).
+
+- swipe-1-face-before.png: the face of the watch, drawn by the host build (the picture of
+  crui::encode_png) before a swipe.
+- swipe-2-after-without-fix.png: the host build after a swipe left and a swipe back, taken from a
+  working tree with the two fixes of the post reverted, not from a commit.
+- swipe-board-1-face.png, swipe-board-2-quick-settings.png: captures from the ESP32-S3 board
+  over its console, by tools/board_screen.py, on build 47bc02d4: the face, and the quick
+  settings after a swipe left.
+
+swipe-fault.mp4, swipe-fault-poster.jpg (added 2026-12-19)
+==========================================================
+
+A phone video of the real watch under a real finger, on a build from before the fix, taken on
+2026-12-18 by the owner of CppReflectUI (640 x 640, 3 s, no sound, metadata stripped). The poster
+is its first frame. The repository's licence applies (MIT, as above).
