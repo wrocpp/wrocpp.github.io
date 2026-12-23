@@ -1,0 +1,244 @@
+---
+title: "CppReflectUI: a text you cannot read is a compile error"
+slug: "cppreflectui-text-you-cannot-read"
+pubDate: 2026-12-29
+author: filip-sajdak
+language: en
+kind: flagship
+series: cppreflectui
+series_order: 3
+audience: working-cpp
+tags: [cpp26, consteval, static-assert, lvgl, embedded, ui, gcc]
+summary: "White on LVGL's default blue is 3.1 to 1, under the 4.5 that WCAG 2.2 asks for. On main, not yet released, CppReflectUI walks each screen at compile time with the colours LVGL will use. A faint text stops the build with a message that names both colours."
+draft: false
+relatedPosts: [cppreflectui-screens-the-compiler-checks, cppreflectui-swipe-that-vanished, where-did-my-flash-go]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PictureRow from '../../components/PictureRow.astro';
+import PostLink from '../../components/PostLink.astro';
+
+White text on LVGL's default blue, `#2196f3`, has a contrast of 3.1 to 1. WCAG 2.2 asks 4.5 to 1 for ordinary text. In a trial run of its new check, that pair alone failed 14 example files of CppReflectUI. On its main branch, not yet released, the library now compares widget text with its ground while the screen compiles. A faint pair stops the build, and the message names both colours and says what to change.
+
+<PictureRow width={320} height={240} pictures={[{ src: '/media/cppreflectui/contrast-looks-before.png', alt: 'A printer home screen on a pale ground: the title Printer, three tall tiles in bright blue, bright green and pink-red with the white words Print, Scan and Copy, and the line Ready to print in green.', caption: 'An example of the project before the check. White was 2.5 to 3.8 to 1 on the light ends of the tiles.' }, { src: '/media/cppreflectui/contrast-looks-after.png', alt: 'The same printer screen with darker tiles: a deeper blue, a dark green and a crimson under the same white words, and the line Ready to print in a darker green.', caption: 'The same example after the colours in its token file were darkened.' }]} />
+
+## In short
+
+- The compiler walks each mounted tree of widgets with the theme, look and styles that LVGL will apply.
+- A text under 4.5 to 1, or an icon under 3 to 1, is a compile error.
+- A text over a picture is an error too, until the code says what lies under it.
+- An early version failed 20 example files of the project. In 14 the only cause was LVGL's blue button.
+- It checks contrast only, after two criteria of WCAG 2.2. It is on main and in no release.
+
+## About the project
+
+CppReflectUI is written by Filip Sajdak, who runs this blog. It is a C++26 library over LVGL, introduced in <PostLink slug="cppreflectui-screens-the-compiler-checks">episode 1</PostLink>. <PostLink slug="cppreflectui-swipe-that-vanished">Episode 2</PostLink> followed a lost swipe on a watch.
+
+Status, from the [status page](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/site/status.html) at commit df69679: version 0.2.0, a public preview, with GCC 16.2 or newer. The contrast check is on main, not yet released. That commit builds [LVGL v9.6.0 by default](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/cmake/lvgl.cmake). [LVGL v9.6.1](https://github.com/lvgl/lvgl/releases/tag/v9.6.1) came out on 16 December 2026, and the pin has not moved.
+
+Licence: MIT, as is LVGL. There is no fee per developer seat and no royalty per device.
+
+Every link to the repository below points at that commit, the merge of [pull request 455](https://github.com/CppReflectUI/CppReflectUI/pull/455) on 23 December 2026. I did not build the library for this post. Its messages and measurements below are quoted from the repository.
+
+## What the check found in the project's own screens
+
+The [research note](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/docs/research/app-rules.md) records a run of a prototype over every screen, before anything was fixed. It counts pairs of a text and a state, not widgets.
+
+| Code | Files | Pairs that pass | Pairs that fail | Pairs it could not judge |
+|---|---|---|---|---|
+| The watch example | 22 | 345 | 7 | 1 |
+| `examples/` | 111 | 425 | 81 | 7 |
+
+Twenty example files failed. In 14 of them the only cause was LVGL's own button, white on its blue: 3.1 to 1, and 2.9 while pressed.
+
+The seven failures of the watch were one defect on five pages. The word on a filled button turned white on lime under a finger. On the dice page that word is ROLL. The note gives the message, one line of compiler output, wrapped here like the others below:
+
+```text
+crui: the label 'ROLL' cannot be read while the button is pressed: #dcdcdc on
+  #b6dc32 is a contrast of 1.1, and text needs 4.5 (WCAG 2.2). Give the button
+  another text_color or bg_color for the state pressed.
+```
+
+[Pull request 449](https://github.com/CppReflectUI/CppReflectUI/pull/449) fixed it with one colour token. Its test, which reads the drawn pixels, measured 1.1 to 1 before and 12.8 to 1 after.
+
+Two commits of pull request 455 then changed colours:
+
+| Commit | What changed |
+|---|---|
+| [54930cf](https://github.com/CppReflectUI/CppReflectUI/commit/54930cfe72e7611c39ca8499f4fc19a65bb82225) | A program with LVGL's own look now starts with a darker blue, `#1565c0`: white is 5.7 to 1 at rest and 5.2 pressed. LVGL's red is darker too. |
+| [d49ab72](https://github.com/CppReflectUI/CppReflectUI/commit/d49ab7276d87f21ae888fc3474863194094252ee) | Token files of the examples. One selected tile was 1.1 to 1 under a finger, and the status line in the pictures above was 2.9. |
+
+A darker blue helps white text and hurts dark text. LVGL's own slider examples lay their captions on the blue indicator. The note measures 2.8 to 1 there with LVGL's blue and 1.5 with the darker one. Six ports of LVGL's slider and bar examples must draw like the C originals, so they carry a stated exemption.
+
+## The message for a faint label
+
+This is the smallest failing screen, the repository's test [contrast_low.cpp](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/tests/fail/contrast_low.cpp):
+
+```cpp
+#include <crui/crui.hpp>
+
+using namespace crui::units;
+
+constexpr auto ui = crui::group({.style = {.bg_color = crui::raw(crui::rgb(0xffffff)), .bg_opa = crui::raw(100 * crui::pct)}},
+  crui::label({.text = "Save", .style = {.text_color = crui::raw(crui::rgb(0x888888))}}));
+
+void build(crui::obj screen) { crui::place<ui>(screen); }
+```
+
+The test passes only when the compiler prints this message:
+
+```text
+error: static assertion failed: crui: the label 'Save' cannot be read: #888888 on
+  #ffffff is a contrast of 3.5, and text needs 4.5 (WCAG 2.2). Give the label
+  another text_color or bg_color.
+```
+
+Nothing in the screen asks for the check. It runs on each constant tree that a program mounts.
+
+## A walk down the widget tree
+
+The screen is a `constexpr` value, so the compiler can read all of it. The walk in [contrast.hpp](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/include/crui/detail/contrast.hpp) starts at the root. At each widget it lays the theme, then the look, then the widget's own style, in the order LVGL does. It carries the ground and the text colour down to the children, and compares them where LVGL draws text.
+
+The luminance and the ratio are WCAG's, written as ordinary `consteval` functions:
+
+```cpp
+consteval double linear(int channel) {
+  constexpr double straight_until = 0.04045, slope = 12.92, offset = 0.055, exponent = 2.4;
+  const double c = channel / 255.0;
+  return c <= straight_until ? c / slope : __builtin_pow((c + offset) / (1 + offset), exponent);
+}
+// ...
+consteval double ratio(double a, double b) {
+  constexpr double flare = 0.05;
+  return a > b ? (a + flare) / (b + flare) : (b + flare) / (a + flare);
+}
+```
+
+The library asks 4.5 to 1 for text of every size. That is stricter than [success criterion 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html), which allows 3 to 1 for large text. An icon needs 3 to 1, after [criterion 1.4.11](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html). The comparison uses the unrounded ratio, and the message cuts it to one decimal.
+
+LVGL's theme sets its colours in C while the program runs, so the compiler cannot read them. The library writes them down in a [table](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/include/crui/detail/lvgl_look.hpp), and a test compares the table with a running LVGL.
+
+## States, layers and neighbours
+
+One label can have several colours. The walk goes through them:
+
+| Case | What the walk does |
+|---|---|
+| Pressed, checked, focused and other states that a style names | Judges the text at rest, in each state, and in states combined. A disabled widget is skipped, as WCAG exempts it. |
+| A child of a pressed or checked widget | Judges it on the ground that the state gives. |
+| A pressed button under LVGL's theme | Mixes 35 of 255 black into the button and all it holds, as LVGL does. |
+| A half-transparent ground | Mixes it with what lies under it. |
+| A gradient between two colours | Checks along the way, since a colour in between can be darker than both ends. |
+| A neighbour that may lie under the text | Judges the text on that neighbour's plain colour too. |
+
+The walk goes through at most seven states of one widget. Styles that name more are an error of their own.
+
+## When the compiler cannot tell
+
+A label over a photo has no ground colour that the compiler knows. The check does not skip it. This is the message the test [contrast_picture.cpp](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/tests/fail/contrast_picture.cpp) expects:
+
+```text
+error: static assertion failed: crui: the compiler cannot tell whether the label
+  'Berlin' can be read: a picture may lie under it. Say what the text lies on:
+  .style = ... | crui::text_ground(tok.color.scrim), or its darkest and lightest
+  colour: crui::text_ground(tok.color.night, tok.color.dusk). If nothing can be
+  said, say why: crui::contrast_unchecked<"the user picks the photo">.
+```
+
+The same happens for a gradient of several colours, a colour that follows a state, and the moving indicator of a slider or bar.
+
+The code then has two ways to answer. A stated ground is checked like a real one. An exemption is not checked, and its reason stays in the source. An empty reason does not compile.
+
+| Part of a style | Meaning |
+|---|---|
+| `crui::text_ground(colour)` | The text lies on this colour. Nothing is drawn. |
+| `crui::text_ground(darkest, lightest)` | The ground changes between these two. |
+| `crui::contrast_unchecked<"why">` | Nothing can be said about the ground, and why. |
+
+The watch states a ground once, for the credit of its map, which lies on the rim around the map:
+
+```cpp
+    .style = crui::look<"map-credit"> | caption_text | crui::text_ground(tok.color.map_ground),
+```
+
+It exempts one text, in its agenda, where the list passes under it only while the day changes. A program with a theme of its own also names it once, where every file sees it:
+
+```cpp
+template <>
+inline constexpr auto crui::display_themes<crui::override> = crui::themes_of<crui::signal::dark>;
+```
+
+A tree mounted on a display whose theme was not named fails a contract at the mount. That is the one part left for run time.
+
+## The idea in one file, without LVGL
+
+The example for this post is a model of the technique, not the library's code. It needs only C++26 and no reflection. The tree is a constant of boxes and labels:
+
+```cpp
+struct node {
+    std::string_view label{};     // the words of a label; empty for a box
+    std::optional<rgb> ground{};  // unset: what lies under shows through
+    std::optional<rgb> text{};    // unset: the colour of the parent
+    std::span<const node> kids{};
+};
+```
+
+One walk carries the two colours down and hands each label to a visitor:
+
+```cpp
+constexpr void walk(const node& n, colours above, auto&& seen) {
+    const colours here{.ground = n.ground.value_or(above.ground), .text = n.text.value_or(above.text)};
+    if (!n.label.empty())
+        seen(pair_found{.label = n.label, .seen = here, .ratio = contrast(here.text, here.ground)});
+    for (const node& kid : n.kids) walk(kid, here, seen);
+}
+```
+
+C++26 lets the second argument of `static_assert` be a string that code builds ([P2741](https://wg21.link/p2741r3)). That is what turns a failed check into a sentence with both colours:
+
+```cpp
+static_assert(!first_unreadable(fixed_screen), message(fixed_screen));
+static_assert(first_unreadable(stock_screen), "white on LVGL's own blue has to be refused");
+```
+
+<GodboltEmbed id="36zrehseE" gccOnly gccLabel="GCC 16.2" title="A contrast check that stops the build" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 · runs live" />
+
+It prints the ratios of both screens, the 3.1 included. Change the darker blue of the first screen to LVGL's blue, and GCC 16.2 refuses it:
+
+```text
+error: static assertion failed: model: the label 'Print' cannot be read: #ffffff on
+  #2196f3 is a contrast of 3.1, and text needs 4.5. Change its text colour or its
+  ground.
+```
+
+The model is [in the examples repository](https://github.com/wrocpp/cpp26-reflection-examples/tree/a6ba549f75310d534a4fbbeddaa578fbd3f9ac37/posts/155-text-you-cannot-read). It has one state and opaque grounds only.
+
+## What it costs
+
+The documentation puts the run-time cost at one comparison for each mounted tree. The compile-time cost is in the [research note](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/docs/research/app-rules.md), in billions of instructions, on a Mac with GCC 16.2:
+
+| File | Before | With the check | Change |
+|---|---|---|---|
+| The quick start, the largest rise among the files a nightly run judges | 107.32 | 107.73 | +0.38% |
+| The service screen of the coffee machine, one of the two largest rises | 196.00 | 198.26 | +1.15% |
+
+The coffee machine also gained a token layer for a selected tile. That alone costs 0.3% there, and the note puts the check itself at 0.8%. The same change dropped two standard headers from the core of the library, so some small files compile faster than before.
+
+## What it does not check
+
+The check reads a constant tree. Among the things it says nothing about, after the [documentation](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/docs/contrast.md):
+
+- What the program changes later, a widget made at run time, and a screen read from a document.
+- Tables, keyboards, charts, tab views and a few other widgets that draw their own text.
+- The moments between two states, such as a transition.
+- A label that runs out of its widget, or lies over an arc, a line or a shadow.
+- Whether a statement about the ground is true.
+- The panel itself. Glare and brightness are outside it, and 16-bit colour moves a ratio by up to about 0.3.
+
+A settings key, `rules.unreadable_text`, turns the check off for a whole program. A passing build says that the constant pairs met this one rule. It says nothing else about how a screen reads.
+
+## Try it
+
+The [quick start](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/docs/quick-start.md) needs GCC 16.2 or newer, CMake 3.30 and Ninja, and no board. Then give a label a text colour close to its ground and read the message. I did not try that edit for this post.
+
+If a message is unclear, or the check refuses a text that you can read, [tell the project](https://github.com/CppReflectUI/CppReflectUI/issues/new?template=feedback.yml).
