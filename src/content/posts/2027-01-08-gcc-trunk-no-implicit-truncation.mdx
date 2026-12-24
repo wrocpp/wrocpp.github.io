@@ -1,0 +1,104 @@
+---
+title: "GCC trunk warns when a marked length is stored in an int"
+slug: "gcc-trunk-no-implicit-truncation"
+pubDate: 2027-01-08
+author: filip-sajdak
+language: en
+tags: [news, gcc, gcc-17, warnings, safety]
+kind: short
+audience: working-cpp
+summary: "A new type attribute in GCC's development branch makes narrowing from that type a warning with no flags. It stays quiet on unmarked types, and on the 23 December snapshot auto and templates drop the mark. On GCC 16.2, -Wconversion is still the flag to use."
+draft: false
+relatedPosts: [accumulate-zero-truncates-doubles, gcc-17-base-class-designators]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+GCC's development branch now warns, with no flags, when a value of a marked 64-bit type is stored in an `int`. The mark is a new attribute on the type. It is not in any release: the branch is GCC 17 in development.
+
+## In short
+
+- The attribute is `no_implicit_truncation`, and its warning is on by default.
+- It warns only for types you mark. An unmarked `long` stays quiet.
+- On the snapshot of 23 December, the mark was lost through `auto` and through a template.
+- On GCC 16.2, `-Wconversion` flagged every implicit narrowing in my example.
+
+## A length that comes back as 16
+
+The OpenSSL [advisory of 1 December 2026](https://openssl-library.org/news/secadv/20261201.txt) includes CVE-2026-120667, rated Moderate. A cached encoding longer than `INT_MAX` was reported through an `int`, so the caller allocated a small buffer. The later copy then wrote past it. The advisory says the input must be at least 4 GiB, and names 4.1.1 and 4.0.4 as the fixed versions.
+
+In [OpenSSL 4.1.0](https://github.com/openssl/openssl/blob/openssl-4.1.0/crypto/asn1/tasn_utl.c) the line is `*len = enc->len;`. It writes a `long` field through a pointer to `int`. My example copies that shape, with the field's type marked:
+
+```cpp
+using cached_len [[gnu::no_implicit_truncation]] = long;
+
+struct MarkedEncoding { cached_len len; };
+
+void marked_restore(int* len, const MarkedEncoding& enc) { *len = enc.len; }
+```
+
+GCC trunk says this about it, with only `-std=c++26`:
+
+```text
+warning: conversion from 'cached_len' {aka 'long int'} to 'int' may change value [-Wconversion-attribute]
+```
+
+The program prints a cached length of 4294967312 and a reported length of 16.
+
+<GodboltEmbed id="bscK17ss1" gcc_id="o3bTqEMGj" compilerLabel="GCC trunk, -std=c++26" gccLabel="GCC 16.2, -Wconversion" title="A length stored in an int" subtitle="x86-64 gcc (trunk) · -std=c++26 · runs live; trunk moves, so warnings can change" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -Wconversion · runs live" />
+
+OpenSSL's own field is a plain `long`. So this attribute would not make trunk warn on OpenSSL's code unless somebody marked that type. I compiled my reduction, not OpenSSL. The [4.1.1 source](https://github.com/openssl/openssl/blob/openssl-4.1.1/crypto/asn1/tasn_utl.c) returns early when the length exceeds `INT_MAX`.
+
+## What the mark covers
+
+The [GCC commit](https://github.com/gcc-mirror/gcc/commit/5f20995b204ce1a9794dbdb9269e27df4ff1a6c6) by Joseph Myers, dated 1 December, was written for another problem. [Bug 96570](https://gcc.gnu.org/PR96570) asks for warnings when `time_t` values pass through an `int`, which cannot hold times after 2038. The attribute applies to integer types that do not promote, so `short` and `char` are out, and so are enumerations. C and C++ both get it.
+
+No standard type carries the mark yet. I returned a `std::time_t` from a function whose result is `int`. The same snapshot with `-Wall -Wextra` said nothing.
+
+These are the shapes I compiled with a marked type on trunk 17.0.0 20261223:
+
+| Code shape | Trunk warns |
+|---|---|
+| assign the field to an `int` | yes |
+| add 1, then assign to an `int` | yes |
+| copy into an `auto` variable, then assign | no |
+| pass through a function template, then assign | no |
+| cast with `static_cast<int>` | no |
+| assign an `int` to the marked type | yes, "from narrower integer type" |
+
+GCC 16.2 with `-Wconversion` says nothing about the last row, which widens rather than narrows. The two quiet detours matter in generic code. I saw them on one snapshot, and I have not asked the GCC developers whether they are intended.
+
+## What to use on a released compiler
+
+`-Wall -Wextra` did not report any of the narrowing lines on GCC 16.2. These did:
+
+| Compiler | Flag | Result on the example |
+|---|---|---|
+| GCC 16.2 | `-Wconversion` | all four narrowing assignments |
+| Clang 22.1 | `-Wshorten-64-to-32` | all four narrowing assignments |
+
+GCC 16.2 rejects the Clang flag as unknown. Neither compiler's flag reports an explicit cast, so check the range before you cast:
+
+```cpp
+std::optional<int> checked_restore(const MarkedEncoding& enc) {
+  if (!std::in_range<int>(enc.len)) return std::nullopt;
+  return static_cast<int>(enc.len);
+}
+```
+
+If you mark a type today, guard the attribute. GCC 16.2 warns that it ignores it, which stops a `-Werror` build. This form passed with `-Werror` on GCC 16.2 and Clang 22.1, and warned on trunk as expected:
+
+```cpp
+#if __has_attribute(no_implicit_truncation)
+using len_t [[gnu::no_implicit_truncation]] = long;
+#else
+using len_t = long;
+#endif
+```
+
+The flag has a limit of its own. <PostLink slug="accumulate-zero-truncates-doubles">The post on three array sums</PostLink> has a truncation inside `std::accumulate` that it did not report.
+
+---
+
+**Sources**: [OpenSSL advisory](https://openssl-library.org/news/secadv/20261201.txt) · [GCC commit 5f20995b204c](https://github.com/gcc-mirror/gcc/commit/5f20995b204ce1a9794dbdb9269e27df4ff1a6c6) · [GCC bug 96570](https://gcc.gnu.org/PR96570) · [example and run log](https://github.com/wrocpp/cpp26-reflection-examples/tree/main/posts/00-news/2027-01-08-gcc-trunk-no-implicit-truncation). Compiler Explorer runs on 24 December 2026: GCC trunk 17.0.0 20261223, GCC 16.2 and Clang 22.1.
