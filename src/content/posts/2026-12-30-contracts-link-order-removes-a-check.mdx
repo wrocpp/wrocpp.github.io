@@ -1,0 +1,150 @@
+---
+title: "Link order can remove an enforced contract"
+slug: "contracts-link-order-removes-a-check"
+pubDate: 2026-12-30
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [cpp, cpp26, contracts, linker, gcc]
+summary: "One file enforces a precondition, another ignores it, and both include the same inline function. On GCC 16.2 the same two object files abort or exit 0, depending only on their order on the link line. The linker keeps one compiled copy of the function."
+draft: false
+relatedPosts: [check-a-statement-with-contract-assert, ndebug-does-not-disable-contracts, buzios-always-enforced-contract-label, register-types-and-find-tests-from-reflection]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+I linked the same two object files twice and changed only their order. One program stopped on a bad value. The other printed that value and exited 0, although one file was built to enforce the precondition.
+
+## In short
+
+- Two files include one inline function with a precondition. One is built with `enforce`, the other with `ignore`.
+- The linker keeps one compiled copy for the whole program. In my runs it was the copy from the first object.
+- It takes a call that is not inlined, as is usual in a Debug build.
+- Build the program with one semantic. GCC's caller-side check can protect one file, but not through another inline function.
+- A WG21 paper from December 2026, P4502R0, proposes a fix. It is not adopted.
+
+## Two files, one function
+
+Both files include this header:
+
+```cpp
+[[gnu::noinline]] inline int accept_quantity(int quantity)
+    pre(quantity > 0)
+{
+    return quantity;
+}
+```
+
+The `noinline` attribute keeps the call out of line in a Release build. CMake compiles each source with its own semantic, then links the two objects in both orders. These are the core lines:
+
+```cmake
+add_library(strict OBJECT strict.cpp)
+target_compile_options(strict PRIVATE -fcontracts -fcontract-evaluation-semantic=enforce)
+
+add_library(lax OBJECT main.cpp)
+target_compile_options(lax PRIVATE -fcontracts -fcontract-evaluation-semantic=ignore)
+
+add_executable(enforce_first $<TARGET_OBJECTS:strict> $<TARGET_OBJECTS:lax>)
+add_executable(ignore_first $<TARGET_OBJECTS:lax> $<TARGET_OBJECTS:strict>)
+```
+
+Run with any argument, both programs pass -1. The file built with `ignore` makes the first call, then calls into the enforcing file.
+
+`ignore_first` exits 0:
+
+```text
+main.cpp (ignore) passes -1
+  accepted -1
+strict.cpp (enforce) passes -1
+  accepted -1
+```
+
+`enforce_first` exits 134:
+
+```text
+main.cpp (ignore) passes -1
+contract violation in function int accept_quantity(int) at /app/quantity.hpp:4: quantity > 0
+[assertion_kind: pre, semantic: enforce, mode: predicate_false, terminating: yes]
+terminate called without an active exception
+Program terminated with signal SIGABRT (6)
+```
+
+In the first program, the file that asked for `enforce` got no check. In the second, the file that asked for `ignore` got one and was terminated.
+
+<GodboltEmbed id="6Toqo6Pc5" gccOnly gccLabel="GCC 16.2" title="Ignore linked first: the bad value gets through" gcc_subtitle="x86-64 GCC 16.2 · CMake Release · target ignore_first · argument bad · runs live" />
+
+<GodboltEmbed id="fWTabcPdv" gccOnly gccLabel="GCC 16.2" title="Enforce linked first: the program is terminated" gcc_subtitle="x86-64 GCC 16.2 · CMake Release · target enforce_first · argument bad · runs live" />
+
+## Why the link order decides
+
+Each object file carries its own compiled copy of the function. Both copies have the same name and sit in a COMDAT group of that name. The evaluation semantic is not part of the name.
+
+<PostLink slug="register-types-and-find-tests-from-reflection">An earlier post</PostLink> met one kept copy of two different bodies, through an ODR violation. Here the source is identical and only a compiler flag differs, which the draft allows.
+
+The [ELF specification](https://www.sco.com/developers/gabi/latest/ch4.sheader.html) says only one of such duplicate groups may be retained. It does not say which one. GNU ld 2.44, ld 2.47 and gold kept the copy from the object they saw first. This is the function in the two linked programs, shortened:
+
+```asm
+; enforce_first
+accept_quantity(int):
+    mov    eax,edi
+    test   edi,edi
+    jle    <handler>
+    ret
+
+; ignore_first
+accept_quantity(int):
+    mov    eax,edi
+    ret
+```
+
+In each program, the calls from both files go to that one function.
+
+## Which builds are affected
+
+I changed one thing at a time and ran both programs on GCC 16.2 and GCC trunk:
+
+| change | order matters? |
+|---|---|
+| none (Release) | yes |
+| no `noinline`, Release | no: inlined, each file keeps its own |
+| no `noinline`, Debug | yes |
+| `observe`, not `enforce` | yes: reports or none |
+| body assertion, not `pre` | yes |
+| one semantic in both | no |
+| LTO with `-Wodr -Werror` | yes, no ODR warning |
+
+## What the standard says, and what is proposed
+
+A conforming compiler may do this. A note in the [draft](https://eel.is/c++draft/basic.contract.eval) says the semantics "can differ for different evaluations of the same contract assertion". The contracts paper, [P2900R14](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p2900r14.pdf), discusses mixed builds in section 3.5.11. It says that with no linker changes, the chosen copy "will be effectively random".
+
+[P4502R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4502r0.html) by Ville Voutilainen, dated 15 December, describes this link-order problem. Its fix gives each contract configuration its own symbol, behind a new compiler option. I built my example with the paper's GCC fork, hosted on Compiler Explorer. With `-fcontract-variant-mangling`, the enforcing file's call terminated in both orders. The ignoring file's call went through in both.
+
+The same author's [P4521R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4521r0.html) proposes to reject some mismatches at link or load time. A plain precondition built with two semantics is not one of them. With `-fcontract-uniform-check=full` on the fork, my example still linked and still followed the order.
+
+Both are proposals. GCC 16.2 and GCC trunk rejected both option names on 23 December 2026.
+
+## What to do
+
+1. Pick one semantic for the whole build, including the libraries you compile yourself.
+2. Look for a mix in the `compile_commands.json` that CMake can export:
+
+```sh
+jq -r '.[] | [.command | scan("-fcontract-evaluation-semantic=[a-z_]+")]
+       | last // "no flag (default)"' build/compile_commands.json | sort | uniq -c
+```
+
+On the example it prints one `enforce` and one `ignore`. A command with no flag enforces on GCC 16.2. The file does not list libraries that were built elsewhere.
+
+3. For a file that must check its own calls, add `-fcontracts-client-check=pre` to it. GCC then also checks at its call sites. The direct call in `strict.cpp` was checked in both link orders.
+
+   That protection is narrow. I routed both files through a second inline function, and with the ignoring file first nothing was checked. P4502R0 lists templates and in-class member functions as shared in the same way. The [manual](https://gcc.gnu.org/onlinedocs/gcc-16.2.0/gcc/C_002b_002b-Dialect-Options.html) offers the option for preconditions and postconditions only.
+
+4. Test the check in the program you ship. A test binary has its own link line and can keep a different copy.
+
+The C++26 draft also gained an always-enforced label at the Búzios meeting. GCC 16.2 does not accept it yet. <PostLink slug="buzios-always-enforced-contract-label">The label post</PostLink> ran it on branch compilers.
+
+I did not try other compilers, `lld`, `mold`, macOS or shared libraries. P4502R0 reports the same effect across shared libraries.
+
+The example, every variant and the outputs are in [`posts/00-news/2026-12-30-contracts-link-order-removes-a-check`](https://github.com/wrocpp/cpp26-reflection-examples/tree/512ee6b3a807a413f9e6e95a4c4005b3c874e6e5/posts/00-news/2026-12-30-contracts-link-order-removes-a-check).
