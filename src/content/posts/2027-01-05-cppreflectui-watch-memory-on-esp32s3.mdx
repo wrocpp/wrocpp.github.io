@@ -1,0 +1,190 @@
+---
+title: "CppReflectUI: where the watch's memory goes on an ESP32-S3"
+slug: "cppreflectui-watch-memory-on-esp32s3"
+pubDate: 2027-01-05
+author: filip-sajdak
+language: en
+kind: flagship
+series: cppreflectui
+series_order: 4
+audience: working-cpp
+tags: [cpp26, constinit, constexpr, embedded, esp32, memory, lvgl]
+summary: "On 23 December the CppReflectUI watch placed 2,307,913 bytes in flash, 196,316 in the chip's own RAM and 1,308,352 in external RAM. The keywords decide which section an object gets, and the build decides which memory that section reaches."
+draft: false
+relatedPosts: [where-did-my-flash-go, cppreflectui-text-you-cannot-read, cppreflectui-screens-the-compiler-checks]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+The CppReflectUI watch puts 2,307,913 bytes in flash, 196,316 in the chip's own RAM and 1,308,352 in external RAM. The project's nightly build measured that on 23 December 2026. Most of the external RAM holds nine map tiles. They got there through one line in a linker file, and their C++ declaration names no memory at all.
+
+## In short
+
+- A constant object with a value from the compiler lands in read-only data, which ESP-IDF keeps in flash.
+- A writable object costs RAM. With a value other than zero it costs flash too.
+- A constant whose value is known only at run time takes RAM, despite `const`.
+- The section for external RAM is chosen by the build, through an attribute or a linker file.
+- The project's resource report counts what the linker placed, and no heap or stack.
+
+## About the project
+
+CppReflectUI is written by Filip Sajdak, who runs this blog. It is a C++26 library over LVGL, introduced in <PostLink slug="cppreflectui-screens-the-compiler-checks">episode 1</PostLink>. <PostLink slug="cppreflectui-text-you-cannot-read">Episode 3</PostLink> covered its check of text contrast.
+
+Status, from the [status page](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/site/status.html) at commit e0ecb30: version 0.2.0, a public preview, with GCC 16.2 or newer. The watch runs on one board with an ESP32-S3. That port is built every night, and nothing automated runs it on the board.
+
+The ESP32-S3 port and the resource report are on main, not yet released. The licence is MIT, as is LVGL: no fee per developer seat, no royalty per device. I did not build the project or run a board for this post.
+
+## Which section each keyword gives
+
+The compiler does not know about flash or external RAM. It puts each object in a named section of the object file, and the linker script places sections later. The example declares one object in each way and leaves the answer to `readelf`:
+
+```cpp
+extern const ramp ramp_const = make_ramp();
+constexpr ramp ramp_unused = make_ramp();
+constinit ramp ramp_constinit = make_ramp();
+constinit tile tile_internal{};
+[[gnu::section(".ext_ram.bss")]] tile tile_external;
+extern const std::uint32_t revision_const = read_strap();
+```
+
+A `ramp` is 256 values of 16 bits. A `tile` is 256 by 256 pixels of 16 bits, the size of one map tile. The function `read_strap` stands for a value that only the running chip knows.
+
+Compiled with the Xtensa compiler for the ESP32-S3, GCC 16.1.0 at `-O2`:
+
+| Object | Section |
+|---|---|
+| `ramp_const` | `.rodata` |
+| `ramp_unused` | none |
+| `ramp_constinit` | `.data` |
+| `tile_internal` | `.bss` |
+| `tile_external` | `.ext_ram.bss` |
+| `revision_const` | `.bss` |
+
+Each ramp takes 512 bytes, each tile 131,072 and the last object 4. The unused one takes none.
+
+The flag `-fdata-sections` gives each object a section of its own, so the listing names them. The watch is built with GCC 16.2.0 from ESP-IDF, and Compiler Explorer's compiler for this chip is one release older.
+
+<GodboltEmbed id="zE4Wr8fPK" compilerLabel="ESP32-S3 GCC 16.1" title="Sections of six static objects for the ESP32-S3" gcc_subtitle="Xtensa ESP32-S3 GCC 16.1.0 · -std=c++26 -O2 -fdata-sections -fno-exceptions · object file with readelf and nm" />
+
+Compiler Explorer cannot run Xtensa code. The [same file on x86-64](https://godbolt.org/z/hY7a6Pd7s) runs under GCC 16.2 and prints the sizes. The file and its full listing are [in the examples repository](https://github.com/wrocpp/cpp26-reflection-examples/tree/41ec7ac60a58af99e24511225c0d0d0c099d9814/posts/156-watch-memory-on-esp32s3).
+
+## A constant that takes RAM
+
+The last row of the table surprises people. The variable is `const`, but its value comes from a function that reads hardware. The compiler cannot write it into the image. So the object goes to `.bss`, and a constructor runs at start-up to fill it.
+
+`constinit` asks the compiler to refuse exactly that. A copy of the file with this line does not compile:
+
+```cpp
+constinit const std::uint32_t revision_checked = read_strap();
+```
+
+```text
+error: 'constinit' variable 'revision_checked' does not have a constant initializer
+error: call to non-'constexpr' function 'uint32_t read_strap()'
+```
+
+`constinit` does not make an object constant and does not choose a memory. It states that the first value is ready before any code runs. The difference between it and `constexpr` is in <PostLink slug="vector-consteval-or-constexpr">an earlier post</PostLink>. What `const` against `constinit` costs on a Cortex-M4 is in <PostLink slug="where-did-my-flash-go">the flash post</PostLink>.
+
+## From section to memory on the chip
+
+ESP-IDF's [memory types](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/memory-types.html) page gives the default placement:
+
+| Section in the object | Where ESP-IDF puts it |
+|---|---|
+| `.rodata` | flash, read through the cache |
+| `.data` | internal RAM, copied from flash at start |
+| `.bss` | internal RAM, zeroed at start |
+| `.ext_ram.bss` | external RAM (PSRAM), if enabled |
+
+On this board that PSRAM sits inside the chip's package, and ESP-IDF still calls it external. The last row needs a setting that the watch turns on. The [linker script](https://github.com/espressif/esp-idf/blob/5b795ce66ff460733a2b44a0c0dae1172a8222a3/components/esp_system/ld/esp32s3/sections.ld.in#L474-L482) of the pinned ESP-IDF declares that output section `NOLOAD`, so the image carries no bytes for it.
+
+The object file says something else. GCC 16.1 marks the section `PROGBITS` and stores 131,072 zeros in it. The likely reason is that its name does not start with `.bss`. A zero initializer on that variable also draws a warning here:
+
+```text
+warning: only uninitialized variables can be placed in a '.bss' section
+```
+
+That is why the example declares it bare. Static storage is zeroed anyway.
+
+## How the watch moves memory out of the chip
+
+The chip has little RAM of its own, and Bluetooth and Wi-Fi need it. The watch moves two large static blocks to external RAM, in two ways.
+
+The map page declares its tile rooms with no attribute, in [code that also runs on a desktop](https://github.com/CppReflectUI/CppReflectUI/blob/449172bbc4187bde7a61bd95d046bb930da99484/examples/watch/screens/map.cpp):
+
+```cpp
+constinit crui::pixel_room<tile_pixels, tile_pixels> rooms[tile_count];
+```
+
+The board's port then sends the zeroed data of that object file to external RAM, in its [linker fragment](https://github.com/CppReflectUI/CppReflectUI/blob/449172bbc4187bde7a61bd95d046bb930da99484/ports/esp32s3_amoled_175/watch/main/linker.lf):
+
+```text
+[mapping:watch_map]
+archive: libmain.a
+entries:
+    map (extram_bss)
+```
+
+The second is LVGL's own heap of 110,592 bytes. The [board's CMake file](https://github.com/CppReflectUI/CppReflectUI/blob/449172bbc4187bde7a61bd95d046bb930da99484/ports/esp32s3_amoled_175/board/CMakeLists.txt) sets an LVGL macro to the section attribute. Its comment says the pages slide as fast as before, measured on 16 December.
+
+A program of your own can place that heap too. With a build option on main it declares the heap itself, as [the application page](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/docs/application.md) shows.
+
+## What the report counted
+
+The project's [resource report](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/docs/resources.md) reads the linker map of the ESP-IDF build and adds no code to the firmware. It charges bytes to screens, shared parts and platform libraries. The tool stops with an error if the rows do not add up to the linker's total.
+
+The figures below are for commit 449172b of 23 December, built with GCC 16.2.0, ESP-IDF 6.3 and LVGL v9.6.0. Main now builds LVGL v9.6.1, so a build today can differ. The totals are in [the metrics history](https://github.com/CppReflectUI/CppReflectUI/blob/5c75f4e4579142d61fc95289f43278b76e6b601a/history.jsonl). The breakdown is from the report of [that nightly run](https://github.com/CppReflectUI/CppReflectUI/actions/runs/51289618294). The run is marked failed because its `cost-collect` job failed; the ESP32-S3 job passed.
+
+| Region | Used bytes | Capacity |
+|---|---|---|
+| Application in flash | 2,307,913 | 4,194,304 |
+| Internal RAM | 196,265 | 341,760 |
+| External RAM | 1,308,352 | 8,388,608 |
+
+The history file says 196,316 for internal RAM. Its probe counts a few more sections than the report does. The flash capacity is the application's partition, not the whole flash chip. The regions share bytes, since `.data` sits in flash and in RAM, so do not add them up.
+
+The main rows of each region:
+
+| Part | Region | Bytes |
+|---|---|---|
+| LVGL | flash | 355,624 |
+| Wi-Fi and radio | flash | 301,703 |
+| ESP-IDF and toolchain | flash | 252,498 |
+| TLS and crypto | flash | 224,700 |
+| Bluetooth | flash | 218,389 |
+| Fonts | flash | 217,194 |
+| All 20 screen rows together | flash | 208,315 |
+| ESP-IDF and toolchain | internal RAM | 80,707 |
+| Board support | internal RAM | 42,846 |
+| Bluetooth | internal RAM | 23,984 |
+| Map screen | external RAM | 1,182,394 |
+| LVGL | external RAM | 110,592 |
+
+The nine tiles are 1,179,648 bytes of the map's row. The fonts weigh more than all screen rows together. A screen row is a set of object files that the port names, not one screen of the watch. The report has 20 such rows, and the status page counts 24 screens.
+
+## What it costs
+
+| Choice | Cost |
+|---|---|
+| Writable table with values | Flash for the values and RAM for the copy |
+| Data in external RAM | No access while the flash cache is off |
+| Large blocks in external RAM | Slower once they pass the cache |
+
+The last two rows are from Espressif's [external RAM page](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/external-ram.html). The cache is off while flash is being written. The page also says DMA to external RAM has limits. I measured none of this.
+
+## What the numbers leave out
+
+- They hold what the linker placed. Heap blocks and task stacks taken while the watch runs are not there.
+- The [board code](https://github.com/CppReflectUI/CppReflectUI/blob/449172bbc4187bde7a61bd95d046bb930da99484/ports/esp32s3_amoled_175/board/amoled_175.cpp) asks the heap for more external RAM at run time, so 1.3 MB is not the peak.
+- A screen's row counts its own object files. Removing a screen can free less, because shared template code is counted once.
+- The linker merges text literals into one pool. The report leaves 149,983 flash bytes unattributed under that name.
+- Every figure is one build of one board, and nothing automated runs it on the board.
+
+## Try it
+
+Start with the example: replace `extern const` with `constinit` on the first table. GCC 16.1 then moves it from `.rodata` to `.data`.
+
+The [quick start](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/docs/quick-start.md) needs GCC 16.2 or newer, CMake 3.30 and Ninja, and no board. To build the watch for the chip, follow [the watch guide](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/docs/watch.md) and then the steps of the report page.
+
+If a row of the report is unclear, or your board needs a placement the library does not offer, [tell the project](https://github.com/CppReflectUI/CppReflectUI/issues/new?template=feedback.yml).
