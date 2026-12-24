@@ -1,0 +1,102 @@
+---
+title: "Qt intends to make plain text the default for labels in 6.14"
+slug: "qt-plaintext-default-rich-text"
+pubDate: 2027-01-04
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [news, qt, security]
+summary: "Qt detects markup in label text by default. The Qt blog says Qt 6.14 should change the default to plain text, and 6.13 warns first. Set the format explicitly where a string is not yours, and check which of twelve December security advisories has a release for your branch."
+draft: false
+relatedPosts: [qt-security-advisories-november-2026, qt-security-advisories-october-2026, sort-qrangemodel-rows-in-qt-6-12]
+---
+
+import PostLink from '../../components/PostLink.astro';
+
+Qt decides by looking at a string whether a label shows it as text or renders it as markup. On 15 December the Qt Company [announced](https://www.qt.io/blog/psa-upcoming-changes-to-default-text-format-in-qt) that it intends to change that default to plain text in Qt 6.14. You do not have to wait. Set the format today on every component that shows a string you do not control.
+
+## In short
+
+- The current default is called auto text. It enables rich text when the string looks like HTML.
+- Qt 6.13 warns when a component relies on that detection. Qt 6.14 is meant to switch to plain text.
+- Setting auto text explicitly silences the warning and keeps the detection.
+- I count twelve Qt security advisories from 3 to 17 December. Several name releases that download.qt.io did not list on 24 December.
+
+## What the default does with your data
+
+The default has been there since Qt 2, the announcement says, as a way to save a function call. With a user name or a server message, the sender chooses whether markup is rendered. The announcement says such a string can change colors and fonts. In a networked app it can even make Qt fetch a remote image, which may leak private information.
+
+There is an older case too. An advisory from 3 December **2025**, [CVE-2025-12385](https://www.qt.io/blog/security-advisory-improper-validation-of-img-tag-size-in-text-component-parser), covers an image tag with unchecked width and height. It can make a Qt Quick application unresponsive. Its mitigation names plain text for every label that does not need markup.
+
+## Set the format
+
+The snippets below were not built or run. I wrote them from the Qt 6 documentation of [Text](https://doc.qt.io/qt-6/qml-qtquick-text.html), [QLabel](https://doc.qt.io/qt-6/qlabel.html) and [QMessageBox](https://doc.qt.io/qt-6/qmessagebox.html).
+
+```qml
+Text {
+    text: userName                 // not yours
+    textFormat: Text.PlainText
+}
+```
+
+```cpp
+using namespace Qt::StringLiterals;
+
+nameLabel->setTextFormat(Qt::PlainText);
+nameLabel->setText(userName);
+
+// Your markup around their data: rich text, and escape the data.
+statusLabel->setTextFormat(Qt::RichText);
+statusLabel->setText(u"<b>User:</b> "_s + userName.toHtmlEscaped());
+
+QMessageBox box;
+box.setTextFormat(Qt::PlainText);
+box.setText(serverError);
+```
+
+Keep the format and the escaping together, so the result does not depend on detection. The announcement says tool tips stay rich text for now. Escape any user string you put in one. It also says the static `QMessageBox` functions gain overloads in 6.13 that take a format.
+
+## The 6.13 warning is not an audit
+
+Qt 6.13 Beta 1 [came out on 17 December](https://www.qt.io/blog/qt-6.13-beta-1-released), with 6.13.0 targeted for March 2027. I read its sources for [QLabel](https://github.com/qt/qtbase/blob/v6.13.0-beta1/src/widgets/widgets/qlabel.cpp) and [Text](https://github.com/qt/qtdeclarative/blob/v6.13.0-beta1/src/quick/items/qquicktext.cpp) and did not run them. Both warn only when no format was set and the string at hand was detected as markup. Each component warns once.
+
+So a test run with harmless names should stay quiet. The announcement itself says you will not be warned when a label accidentally renders untrusted content as rich text. Search your code for the components instead, and follow each string back to where it comes from.
+
+If your markup is intentional, declare it. For QML that means styled or rich text, and for widgets rich text. Without that, the announcement says, tags will show up on screen once the default changes. It also says Qt may add a global override, depending on feedback.
+
+## December advisories and their fix releases
+
+These are the advisory pages published from 3 to 17 December that I found on the Qt blog, read on 24 December. Cells repeat what each page says. The five Chrome rows are batches of Chromium issues in Qt WebEngine.
+
+| advisory | affected | first fixed release named |
+|---|---|---|
+| [CVE-2026-111497](https://www.qt.io/blog/security-advisory-cve-2026-111497-qt), 3 Dec, Brotli in Qt Network | 6.0.0 on, with an unfixed system Brotli; HarmonyOS packages 6.12.0 | system Brotli 1.2.1; HarmonyOS: 6.12.1 or later, "once it is released" |
+| [CVE-2026-105939](https://www.qt.io/blog/security-advisory-cve-2026-105939-qt), 4 Dec, WebSockets | 6.8.5 to 6.8.9, 6.9.2 to 6.9.3, 6.10.0 to 6.11.2 | 6.8.10, 6.11.3, 6.12.0 |
+| [CVE-2026-124750](https://www.qt.io/blog/security-advisory-cve-2026-124750-qt-webengine), 7 Dec, WebEngine certificates | 6.8.8 to 6.8.9, 6.11.0 to 6.11.3 | 6.8.10, WebEngine 6.140.0, "once these releases are available" |
+| [Chrome 154.0.8037.98](https://www.qt.io/blog/security-advisory-chrome-154-0-8037-98-webengine), 7 Dec | 6.11.0 to 6.11.2 | 6.11.3, WebEngine 6.140.0 |
+| [Chrome 155.0.8059.40](https://www.qt.io/blog/security-advisory-chrome-155-0-8059-40-webengine), 7 Dec | 6.8.0 to 6.8.9, 6.9.0 to 6.11.3 | 6.11.3, WebEngine 6.140.0 |
+| [Chrome 156](https://www.qt.io/blog/security-advisory-chrome-156-webengine), 7 Dec | 6.8.0 to 6.8.9, 6.9.0 to 6.11.3 | WebEngine 6.140.0; 6.8.10 once published |
+| [CVE-2026-120973](https://www.qt.io/blog/security-advisory-cve-2026-120973-qt), 8 Dec, NFC | 5.2.0 to 6.8.9, 6.9.0 to 6.12.0 | not stated |
+| [CVE-2026-131915](https://www.qt.io/blog/security-advisory-cve-2026-131915-qt), 9 Dec, XML stream reader | 4.3.0 to 6.8.9, 6.9.0 to 6.12.0 | 6.12.1; 6.8.10 once released; 6.11: patch, or update to 6.12.1 |
+| [CVE-2026-95611](https://www.qt.io/blog/security-advisory-cve-2026-95611-qt), 11 Dec, SVG blur | 6.7.0 to 6.11.2, 6.12.0 | 6.11.3, 6.12.1; 6.8: not stated |
+| [CVE-2026-124650](https://www.qt.io/blog/security-advisory-cve-2026-124650-qt), 14 Dec, font loading | 6.8.2 to 6.8.9, 6.9.0 to 6.12.1 | 6.8.10, 6.12.2, once available; 6.11: not stated |
+| [Chrome 156.0.8078.80](https://www.qt.io/blog/security-advisory-chrome-156.0.8078.80-webengine), 14 Dec | 6.8.0 to 6.8.9, 6.9.0 to 6.11.3 | WebEngine 6.140.0; 6.8.10 once published |
+| [Chrome 155.0.8059.80](https://www.qt.io/blog/security-advisory-chrome-155-0-8059-80-webengine), 17 Dec | 6.11.0 to 6.11.2 | 6.11.3, WebEngine 6.140.0 |
+
+One row contradicts itself: the Chrome 155.0.8059.40 page lists 6.11.3 as both affected and fixed. None of the Chrome pages lists a 6.12 release, as affected or as fixed.
+
+## What you can download
+
+| line | newest on download.qt.io on 24 December |
+|---|---|
+| Qt 6.12 | [6.12.1](https://download.qt.io/official_releases/qt/6.12/), dated 23 November |
+| Qt 6.11 | [6.11.3](https://download.qt.io/official_releases/qt/6.11/), dated 26 October |
+| Qt 6.8 | [6.8.6](https://download.qt.io/archive/qt/6.8/) in the open-source archive, dated 16 December |
+| Qt WebEngine | [6.140.1](https://download.qt.io/official_releases/qtwebengine/6.140/), dated 15 December; 6.140.0 is dated 13 November |
+
+I did not check which fixes either WebEngine release contains.
+
+The [release plan](https://wiki.qt.io/Qt_6.12_Release) puts 6.12.2 on 14 January 2027, so the font loading fix needs a patch until then. The [6.12.1 release note](https://code.qt.io/cgit/qt/qtreleasenotes.git/about/qt/6.12.1/release-note.md) lists the NFC, XML reader and SVG ids among its security fixes. The NFC advisory itself still names no release. Check these pages again before you pin a version.
+
+Advisories from 2 to 16 November are in <PostLink slug="qt-security-advisories-november-2026">the November post</PostLink>. The ones published late in November are not in the table above. I did not reproduce any issue, unpack any release or check commercial channels.
