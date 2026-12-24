@@ -1,0 +1,12 @@
+template: social/linkedin-post
+
+size:
+  width: 1200
+  height: 1200
+  dpr: 2
+
+project:
+  name: "lvgl-9-6-1-memory-bugs"
+  author: "wro.cpp -- Wroclaw C++ community"
+  email: "office@wro.cpp"
+  date: "2027-01-07"
