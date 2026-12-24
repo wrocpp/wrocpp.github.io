@@ -1,0 +1,132 @@
+---
+title: "LVGL 9.6.1 fixes four memory advisories. Check what your build compiles"
+slug: "lvgl-9-6-1-memory-bugs"
+pubDate: 2027-01-07
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [lvgl, security, embedded, address-sanitizer]
+summary: "LVGL 9.6.1 fixes four security advisories: a GIF decoder, .bin images, the binary font loader and reads from files held in memory. What each one needs, how to check a pinned commit, and one of the bugs reduced to a few lines."
+draft: false
+relatedPosts: [sanitizers-on-ce, where-did-my-flash-go]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+LVGL, the C graphics library for embedded displays, published four security advisories with [version 9.6.1](https://github.com/lvgl/lvgl/releases/tag/v9.6.1) on 16 December 2026. All four concern memory, and 9.6.1 fixes them. Fixes go to the latest minor release only, so 9.5 and older get no patch of their own.
+
+## In short
+
+- Move to 9.6.1. Three advisories are rated medium and one low, and on 24 December none had a CVE number.
+- Three of the four need a configuration option that is off in LVGL's configuration template. The fourth is the binary font loader.
+- If you pin a commit instead of a release, check it for ten fix commits. The release branch and master carry different hashes.
+- One of the bugs is a one-character condition. A model of it runs below under AddressSanitizer.
+
+## Which of the four reaches your build
+
+The affected versions and conditions come from the advisories. The defaults come from [the 9.6.1 configuration template](https://github.com/lvgl/lvgl/blob/v9.6.1/lv_conf_template.h). Your build system may set other values, so read the configuration you ship.
+
+| advisory | affected versions | your build is exposed when | in the template |
+|---|---|---|---|
+| [GIF decoder](https://github.com/lvgl/lvgl/security/advisories/GHSA-727h-pcmp-4wh2), medium, heap write | 8.1.0 to 9.6.0 | `LV_USE_GIF` is on and a GIF comes from outside | off |
+| [indexed `.bin` image](https://github.com/lvgl/lvgl/security/advisories/GHSA-7v3h-5xf7-w737), medium, heap write | 9.0.0 to 9.6.0 | `LV_BIN_DECODER_RAM_LOAD` is on and an image comes from outside | off |
+| [binary font loader](https://github.com/lvgl/lvgl/security/advisories/GHSA-ppfh-jjp4-qwpr), medium, reads and allocations | 7.4.0 to 9.6.0 | a font file from outside is loaded at run time | no option |
+| [file held in memory](https://github.com/lvgl/lvgl/security/advisories/GHSA-j4m6-rm4m-6j95), low, 1 byte read | 9.0.0 to 9.6.0 | `LV_USE_FS_MEMFS` is on and a read asks for one byte more than is left | off |
+
+For the font loader, search your code for the two functions that start with `lv_binfont_create`. LVGL 9.6.1 itself calls neither one from its sources. Fonts compiled into the firmware as C arrays are not affected. Its one identifier covers seven fix commits.
+
+The last row needs no crafted input: ordinary code that reads such a file to its end can make that request.
+
+If you cannot update yet, the advisories give a workaround for each:
+
+| part | workaround until you update |
+|---|---|
+| GIF | turn the decoder off, or pass it trusted files only |
+| `.bin` images | turn the option off, or load trusted indexed images only |
+| fonts | load trusted font files only |
+| file in memory | allocate the block one byte larger than its data |
+
+## If you pin a commit
+
+A version number says nothing about a commit between releases. Git can answer it: the command below is silent for a fix your commit contains. Run it in a full clone of LVGL, with your own commit as the first line.
+
+```sh
+pin=HEAD   # the LVGL commit you build
+for fix in 3c2e4aca87 ce661733cc cd75ce0c46 caff8bab6d 67f4c7df9b \
+           e264cd8687 4e3dc7e074 0276e39bda 08c37b5037 dc1c49ed5f; do
+  git merge-base --is-ancestor "$fix" "$pin" || echo "missing $fix"
+done
+```
+
+Those hashes are for the 9.6 release branch. A commit from master needs this list in the same loop:
+
+```sh
+for fix in 3cf7afc1c3 f6ccc727ce cba88f6edd f96a9ae1ef 77f83a226d \
+           6dabc5c305 fe5a5f1909 c8dbc641a9 65eb344117 5131f37400; do
+  git merge-base --is-ancestor "$fix" "$pin" || echo "missing $fix"
+done
+```
+
+| fix | release branch | master |
+|---|---|---|
+| GIF decoder | 3c2e4aca87 | 3cf7afc1c3 |
+| `.bin` images | ce661733cc | f6ccc727ce |
+| file in memory | cd75ce0c46 | cba88f6edd |
+| fonts (seven commits) | caff8bab6d to dc1c49ed5f | f96a9ae1ef to 5131f37400 |
+
+I ran both loops on a full clone on 24 December. The 9.6.1 tag has all ten release-branch hashes and 9.6.0 has none. The check follows history, so it reports a fix you cherry-picked yourself as missing.
+
+## One of them in a few lines
+
+LVGL can treat a block of memory as a file. When it reads such a file, it limits each request to the bytes left in the block. The length it compared against was one larger than that number.
+
+Take a 10-byte block and a read position of 6. Four bytes are left, and the code computes 5.
+
+```cpp
+// Old: a request for exactly `remaining` bytes passes unchanged.
+return wanted > remaining ? remaining - 1 : wanted;
+
+// Fixed.
+return wanted >= remaining ? remaining - 1 : wanted;
+```
+
+A request for 6 bytes was cut to 4, which is right. A request for 4 was left alone, also right. Only a request for exactly 5 slipped through and copied one byte past the block. The fix in LVGL is [commit cd75ce0c46](https://github.com/lvgl/lvgl/commit/cd75ce0c46).
+
+The program below is a reduced model that keeps this arithmetic and leaves out LVGL. It asks for 6, 5 and 4 bytes. With the fixed condition each request copies 4.
+
+<GodboltEmbed id="hrq46KoGT" gccOnly gccLabel="GCC 16.2" title="A model of the fixed condition: three requests, four bytes each" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O1 -g -fsanitize=address · runs live" />
+
+The second link passes the argument `old`. The first request is clamped, and the second stops the program. These lines are from the report, with addresses left out:
+
+```text
+asked for 6 at offset 6, copied 4
+ERROR: AddressSanitizer: heap-buffer-overflow
+READ of size 5
+    #0 in memcpy
+is located 0 bytes after 10-byte region
+```
+
+<GodboltEmbed id="rdne631KG" gccOnly gccLabel="GCC 16.2" title="The same model with the old condition: AddressSanitizer stops the second request" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O1 -g -fsanitize=address · argument old" />
+
+A test that asks for two or more bytes past what is left passes on the old code. So does a test that reads exactly what is left. A request for exactly one byte more than is left is what finds it, on a block sized exactly, with a sanitizer on. <PostLink slug="sanitizers-on-ce">Sanitizers on Compiler Explorer</PostLink> shows how to run one without installing anything.
+
+## CppReflectUI builds of 9.6.0
+
+CppReflectUI is written by Filip Sajdak, who runs this blog. It is a C++26 interface library over LVGL, and its main branch builds 9.6.1 by default since 24 December. Its [advisory note](https://github.com/CppReflectUI/CppReflectUI/blob/e0ecb303af49ab4c3a4a12c98b38bcfb39c0bc6f/docs/research/dependency-cves.md) records this for its own builds of 9.6.0:
+
+- The GIF decoder and the `.bin` loading option were not built.
+- The font loader was built, and the library's headers never call it.
+- The memory file system was built with the JPEG option, which is off by default. The `crui::encoded_image` class reads a JPEG through it.
+
+The same note covers a pinned LVGL master commit, `53819fe4`, used for version 10 builds. I ran the master loop on it: the GIF, `.bin` and five font fixes are missing.
+
+## What to do
+
+1. **Update to 9.6.1.** The advisories say that minor releases within 9.x are backward compatible.
+2. **Read your configuration.** Note which of the three options are on, and whether you load font files.
+3. **Check a pinned commit** with the loop for its branch.
+4. **Ask where the files come from.** A GIF, image or font that a user or a server can replace is input from outside.
+
+The model and its output are in [`posts/00-news/2027-01-07-lvgl-9-6-1-memory-bugs`](https://github.com/wrocpp/cpp26-reflection-examples/tree/main/posts/00-news/2027-01-07-lvgl-9-6-1-memory-bugs). I ran it on Compiler Explorer on 24 December 2026. I did not run LVGL itself or try any of the four against a real build.
