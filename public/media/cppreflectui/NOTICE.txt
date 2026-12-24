@@ -51,3 +51,15 @@ swipe-fault.mp4, swipe-fault-poster.jpg (added 2026-12-19)
 A phone video of the real watch under a real finger, on a build from before the fix, taken on
 2026-12-18 by the owner of CppReflectUI (640 x 640, 3 s, no sound, metadata stripped). The poster
 is its first frame. The repository's licence applies (MIT, as above).
+
+
+contrast-looks-*.png (added 2026-12-23)
+=======================================
+
+Two 320 x 240 pictures of the looks example of https://github.com/CppReflectUI/CppReflectUI, drawn by
+CppReflectUI and made by its owner, for the post "CppReflectUI: a text you cannot read is a compile
+error". The repository's licence applies (MIT, as above).
+
+- contrast-looks-before.png: docs/media/looks.png at commit 54930cfe72e7611c39ca8499f4fc19a65bb82225,
+  before the colours of the example were darkened.
+- contrast-looks-after.png: docs/media/looks.png at commit df69679c1454ee526f048d6678b5b2177b61a380.
