@@ -1,0 +1,112 @@
+---
+title: "C++26 has a new version number, and GCC trunk already reports 202611"
+slug: "contracts-before-the-second-ballot"
+pubDate: 2027-01-09
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [news, wg21, cpp26, contracts, gcc, clang]
+summary: "The revised C++26 draft sets __cplusplus and __cpp_contracts to 202611L. On 28 December GCC trunk reported both and accepted the always-enforced contract label. GCC 16.2 reports 202400 and 202502. Clang defines no contracts macro. A digest of the contracts papers follows."
+draft: false
+relatedPosts: [buzios-always-enforced-contract-label, pusz-buzios-report-contracts-poll, contracts-link-order-removes-a-check, c26-dis-ballot-result]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+The revised C++26 draft carries a new version number, 202611L, and GCC trunk already reports it. On 28 December 2026 that build also accepted the always-enforced contract label. GCC 16.2 rejects the label and reports older values. C++26 is still a draft.
+
+## In short
+
+- The editors set `__cplusplus` and `__cpp_contracts` to 202611L for the second draft of the international standard (DIS).
+- GCC trunk reports 202611 for both. GCC 16.2 reports 202400 and 202502. Clang defines no contracts macro.
+- A comparison with `==` against 202603L was false on all four builds I ran.
+- I found no record of the 18 December plenary and no start date for the second ballot.
+
+## Where the ballot stands
+
+The [editors' report N5071](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/n5071.html), dated 15 December, says the first DIS ballot was disapproved. It says the second version will start its ballot later in December. It lists the changes, among them the label from P4451R2.
+
+A virtual meeting on 18 December was called to finalize that draft, per [its notice N5067](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/n5067.pdf). On 28 December I found no record of its outcome and no ballot date. I looked at:
+
+- the WG21 index of 2026 papers, where the highest N number was N5071,
+- the commits and tags of the public draft repository,
+- the 2026 news page of isocpp.org and the feed of Herb Sutter's blog,
+- a web search. The ISO page for the DIS refused my request.
+
+## What the committee reported to ISO
+
+[N5069](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/n5069.pdf) is WG21's report to its parent committee on the Búzios meeting. Its first day polled three ways out, and it says none gained consensus:
+
+| first-day option | in favour | neutral | against |
+|---|---|---|---|
+| a DIS without contracts | 56 | 9 | 92 |
+| the current DIS published as a technical specification | 17 | 19 | 126 |
+| cancel C++26 | 80 | 29 | 54 |
+
+The next day, the poll to remove contracts got 41 in favour, 90 against and 20 abstentions. <PostLink slug="pusz-buzios-report-contracts-poll">An earlier post</PostLink> had those last numbers from a personal report.
+
+## What the compilers report
+
+N5071 gives 202611L to both macros in C++26. The C++29 working draft [N5070](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/n5070.pdf) keeps that `__cplusplus` and gives `__cpp_contracts` 202612L. I ran four builds in C++26 mode on 28 December:
+
+| compiler | `__cplusplus` | `__cpp_contracts` | label |
+|---|---|---|---|
+| GCC 16.2 | 202400 | 202502 | rejected |
+| GCC trunk 17.0.0 20261228 | 202611 | 202611 | accepted |
+| Clang 23.1 | 202400 | not defined | not run |
+| Clang trunk | 202400 | not defined | not run |
+
+Trunk moved. <PostLink slug="buzios-always-enforced-contract-label">On 21 November</PostLink> it reported 202502 and rejected the label. <PostLink slug="cpp29-mode-is-open">On 28 August</PostLink> it reported 202603 for `__cplusplus`. A test for equality with that value would be false today.
+
+<GodboltEmbed id="65K6WfEdj" gccOnly gccLabel="GCC 16.2" title="The two contracts macros on the released compiler" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -fcontracts · runs live" />
+
+GCC defined both macros with and without `-fcontracts`. So the value does not tell you which flags or which evaluation semantic your build uses.
+
+## The label under ignore
+
+The example has one precondition without a label and one with it. It is built to ignore contract assertions:
+
+```cpp
+int unlabelled(int value)
+    pre(value > 0)
+{ return value; }
+
+int labelled(int value)
+    pre<std::contracts::controls::enforced>(value > 0)
+{ return value; }
+```
+
+```text
+unlabelled(-1) returns -1
+labelled(1) returns 1
+```
+
+With the argument `bad`, the program also calls `labelled(-1)`. It then ended with exit code 134.
+
+<GodboltEmbed id="ccxToxqzo" gccOnly compilerLabel="GCC trunk" title="The labelled precondition in a build that ignores contracts" gcc_subtitle="x86-64 GCC trunk · run on 17.0.0 20261228 · -std=c++26 -fcontracts · ignore · runs live" />
+
+## The contracts papers, one sentence each
+
+These are positions and proposals, and I take no side. <PostLink slug="wg21-2026-10-pre-buzios-mailing">The pre-Búzios mailing post</PostLink> gives the position of the first revision of P4433. <PostLink slug="brno-profiles-contracts">The Brno post</PostLink> introduces virtual-function contracts.
+
+| paper | authors | what it says |
+|---|---|---|
+| [P4433R1](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4433r1.pdf), 15 November | Timur Doumler, Joshua Berne and 22 others | the revision of the reply that asks to keep contracts; N5069 lists it among three papers presented on the second day |
+| [P4510R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4510r0.pdf), 13 December | Vinnie Falco, John Spicer | lists seven defects in the label paper, and argues for deferring contracts to a technical specification or C++29 |
+| [P4489R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4489r0.html), 20 November | Ville Voutilainen | add a second label and require one on every contract in C++26 |
+| [P4324R1](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4324r1.html), 15 December | Ville Voutilainen | explores a design where library code controls how an assertion behaves |
+| [P4493R0](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p4493r0.pdf), 10 December | Joshua Berne, Timur Doumler, Hubert Tong | a base virtual function's contract should let a throwing handler's exception escape, even past a `noexcept` override |
+| [P3097R4](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2026/p3097r4.pdf), 14 December | Timur Doumler, Joshua Berne, Gašper Ažman | records that the committee declined to add virtual-function contracts to C++26 |
+
+The second label of P4489R0 is not among the changes N5071 lists. P4510R0 reports that a session on 20 November voted against requiring labels. P4502R0 and P4521R0, on mixed builds, are covered with <PostLink slug="contracts-link-order-removes-a-check">the link order example</PostLink>.
+
+## What to do
+
+1. To ask for a mode newer than C++23, write `__cplusplus > 202302L`. All four builds passed that test.
+2. To ask for a feature, compare its own macro with `>=`, never with `==`.
+3. Treat the contracts macro as absent until your compiler defines it. Clang did not.
+4. If you write contract code now, record the evaluation semantic your build passes. Under `ignore`, the unlabelled check in the example did nothing.
+
+The files, all outputs and the Compiler Explorer links are in [`posts/00-news/2027-01-09-contracts-before-the-second-ballot`](https://github.com/wrocpp/cpp26-reflection-examples/tree/main/posts/00-news/2027-01-09-contracts-before-the-second-ballot). The trunk embed follows the compiler, so a later run can print something else.
