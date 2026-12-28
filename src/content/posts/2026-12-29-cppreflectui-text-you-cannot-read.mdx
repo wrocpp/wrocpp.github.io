@@ -34,7 +34,7 @@ White text on LVGL's default blue, `#2196f3`, has a contrast of 3.1 to 1. WCAG 2
 
 CppReflectUI is written by Filip Sajdak, who runs this blog. It is a C++26 library over LVGL, introduced in <PostLink slug="cppreflectui-screens-the-compiler-checks">episode 1</PostLink>. <PostLink slug="cppreflectui-swipe-that-vanished">Episode 2</PostLink> followed a lost swipe on a watch.
 
-Status, from the [status page](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/site/status.html) at commit df69679: version 0.2.0, a public preview, with GCC 16.2 or newer. The contrast check is on main, not yet released. That commit builds [LVGL v9.6.0 by default](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/cmake/lvgl.cmake). [LVGL v9.6.1](https://github.com/lvgl/lvgl/releases/tag/v9.6.1) came out on 16 December 2026, and the pin has not moved.
+Status, from the [status page](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/site/status.html) at commit df69679: version 0.2.0, a public preview, with GCC 16.2 or newer. The contrast check is on main, not yet released. That commit builds [LVGL v9.6.0 by default](https://github.com/CppReflectUI/CppReflectUI/blob/df69679c1454ee526f048d6678b5b2177b61a380/cmake/lvgl.cmake). [LVGL v9.6.1](https://github.com/lvgl/lvgl/releases/tag/v9.6.1) came out on 16 December 2026, and main has built it by default since [pull request 462](https://github.com/CppReflectUI/CppReflectUI/pull/462), merged on 24 December.
 
 Licence: MIT, as is LVGL. There is no fee per developer seat and no royalty per device.
 
@@ -68,7 +68,7 @@ Two commits of pull request 455 then changed colours:
 | [54930cf](https://github.com/CppReflectUI/CppReflectUI/commit/54930cfe72e7611c39ca8499f4fc19a65bb82225) | A program with LVGL's own look now starts with a darker blue, `#1565c0`: white is 5.7 to 1 at rest and 5.2 pressed. LVGL's red is darker too. |
 | [d49ab72](https://github.com/CppReflectUI/CppReflectUI/commit/d49ab7276d87f21ae888fc3474863194094252ee) | Token files of the examples. One selected tile was 1.1 to 1 under a finger, and the status line in the pictures above was 2.9. |
 
-A darker blue helps white text and hurts dark text. LVGL's own slider examples lay their captions on the blue indicator. The note measures 2.8 to 1 there with LVGL's blue and 1.5 with the darker one. Six ports of LVGL's slider and bar examples must draw like the C originals, so they carry a stated exemption.
+A darker blue helps white text and hurts dark text. LVGL's own slider examples lay their captions on the blue indicator. Those captions were already under 4.5 to 1 on LVGL's blue, and the darker one makes them harder to read. Six ports of LVGL's slider and bar examples must draw like the C originals, so they carry a stated exemption.
 
 ## The message for a faint label
 
