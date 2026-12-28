@@ -1,0 +1,123 @@
+---
+title: "Clang trunk checks the size you pass to read()"
+slug: "clang-trunk-fortify-read-sizes"
+pubDate: 2027-01-03
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [news, clang, gcc, safety, warnings, cpp]
+summary: "Clang trunk warns when a constant size passed to read, write, getcwd and six more calls does not fit the buffer. Clang 23.1.8 says nothing. GCC 16.2 already warns on eight of the nine, all but getcwd. A size known only at run time passes all three compilers."
+draft: false
+relatedPosts: [clang-lifetime-safety-warnings, hardened-stdlib-turn-it-on]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+Clang trunk now warns when you ask `read` for 20 bytes into a 10-byte buffer. It needs no flag. I tried nine calls on 2026-12-28: Clang trunk warned on all nine, Clang 23.1.8 on none, and GCC 16.2 on eight.
+
+## In short
+
+- A [commit of 23 December](https://github.com/llvm/llvm-project/commit/f3b0e533f77747e0ee5b78004ab886596ca4a14f) adds nine `<unistd.h>` functions to `-Wfortify-source`.
+- GCC 16.2 already warns on eight of them. It is silent on `getcwd`.
+- GCC also reports overflows through pointers, containers and parameters that Clang trunk does not.
+- A size known only at run time draws no warning from any of the three compilers.
+- Take the size from the buffer, with `std::span` or `.size()`, so there is no second number to get wrong.
+
+## The nine calls
+
+Each function in the test file has this shape:
+
+```cpp
+constexpr std::size_t kSize = 10;
+constexpr std::size_t kWanted = 20;
+
+long call_read(int fd) {
+    char buf[kSize]{};
+    return read(fd, buf, kWanted);
+}
+```
+
+Clang trunk says:
+
+```text
+warning: 'read' size argument is too large; destination buffer has size 10, but size argument is 20 [-Wfortify-source]
+```
+
+The write functions get a different sentence, because there the buffer is the source:
+
+```text
+warning: 'write' will always read past the end of the source buffer; source buffer has size 10, but the size is 20 [-Wfortify-source]
+```
+
+| call | Clang 23.1.8 | Clang trunk | GCC 16.2 |
+|---|---|---|---|
+| `read`, `pread`, `pread64` | silent | warns | warns |
+| `readlink`, `readlinkat` | silent | warns | warns |
+| `getcwd` | silent | warns | silent |
+| `write`, `pwrite`, `pwrite64` | silent | warns | warns |
+
+I compiled for x86-64 Linux with `-std=c++23`, without and with optimisation, and the results were identical. GCC reports the first group as `-Wstringop-overflow` and the write group as `-Wstringop-overread`.
+
+The `getcwd` gap has a likely cause. In the C library header that GCC 16.2 preprocesses, the other declarations carry an `access` attribute that ties the buffer to its size. The declaration of `getcwd` has none.
+
+<GodboltEmbed id="jMdPPnW1E" compilerLabel="Clang trunk" title="Nine calls with a size that does not fit" gcc_subtitle="x86-64 clang trunk · -std=c++23 -O2 · read the compiler output" />
+
+## What Clang trunk still misses
+
+I wrote six calls where the buffer reaches `read` less directly. Each one overflows a 10-byte buffer, and Clang trunk reports none.
+
+| how the buffer reaches `read` | GCC 16.2 `-O0` | GCC 16.2 `-O2` | Clang trunk |
+|---|---|---|---|
+| a pointer copy of an array | warns | warns | silent |
+| a `char` member, sized as the whole struct | warns | warns | silent |
+| `std::make_unique<char[]>` | silent | warns | silent |
+| `std::vector` | silent | warns | silent |
+| `std::span` | silent | warns | silent |
+| a helper's `char*` parameter | silent | warns | silent |
+
+GCC needs optimisation for four of the six. It can also hide its own findings. It folds identical functions into one, so this file reports four cases at `-O2` and six with `-fno-ipa-icf`.
+
+A `std::array` passed as `buf.data()` is not in this table. In a separate probe, Clang trunk and GCC both warned on it.
+
+<GodboltEmbed id="YTnxbzrnr" gccOnly gccLabel="GCC 16.2" title="Six overflows that Clang trunk does not report" gcc_subtitle="x86-64 GCC 16.2 · -std=c++23 -O2 -fno-ipa-icf · read the compiler output" />
+
+## What no compiler warns about
+
+`-Wfortify-source` is a compile-time warning, so it needs a constant. Here the count comes from the command line:
+
+```cpp
+std::array<char, kSize> buf{};
+got = read(ends[0], buf.data(), *wanted);  // the unchecked count
+```
+
+None of the three compilers warns. With the argument 20 and `-O1`, the program printed `got 20 bytes into a 10-byte buffer` and exited 0. That is undefined behaviour that looked like success.
+
+A run-time check is what catches it. Built with AddressSanitizer, the same program stops with a `stack-buffer-overflow` report on a write of 20 bytes. GCC 16.2 and Clang trunk both did that. In a separate probe, `_FORTIFY_SOURCE=3` with optimisation also aborted. <PostLink slug="hardened-stdlib-turn-it-on">The hardening post</PostLink> notes that GCC's `-fhardened` includes that level.
+
+## Take the size from the buffer
+
+The fix is to stop passing a second number:
+
+```cpp
+[[nodiscard]] ssize_t read_into(int fd, std::span<char> dst) {
+    return read(fd, dst.data(), dst.size());
+}
+```
+
+A `std::array` or a `std::vector` converts to the span, and the count follows the buffer. If only part of the buffer should be filled, use `dst.first(n)` after checking `n`.
+
+Be careful with `sizeof`. It works on a real array. On a `char*` parameter it gives the size of the pointer, and neither compiler warned in my probe.
+
+<GodboltEmbed id="M3qoedbWW" gccOnly gccLabel="GCC 16.2" title="A run-time count, caught by AddressSanitizer" gcc_subtitle="x86-64 GCC 16.2 · -std=c++23 -O1 -g -fsanitize=address · argument 20" />
+
+## When you get it
+
+The warning is not in a release yet. Its [entry is in the in-progress release notes](https://github.com/llvm/llvm-project/blob/f3b0e533f77747e0ee5b78004ab886596ca4a14f/clang/docs/ReleaseNotes.md), and LLVM's main branch is numbered 24.0.0. The trunk build I used was `b2a02fa0943d` of 2026-12-28.
+
+The commit also handles the Windows signature of `getcwd`, which I did not test. I did not run MSVC.
+
+If you want the warning today, add a Clang trunk job to CI and keep it non-blocking. For dangling references, see <PostLink slug="clang-lifetime-safety-warnings">the lifetime safety post</PostLink>.
+
+The sources and all outputs are in [`posts/00-news/2027-01-03-clang-trunk-fortify-read-sizes`](https://github.com/wrocpp/cpp26-reflection-examples/tree/2eb6dffbf297401d347380bcc821859131aecdc7/posts/00-news/2027-01-03-clang-trunk-fortify-read-sizes).
