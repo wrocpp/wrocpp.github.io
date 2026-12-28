@@ -7,6 +7,6 @@ size:
 
 project:
   name: "msvc-stl-hardening-cold-path-14-53"
-  author: "Filip Sajdak, Founder & CEO"
-  email: "office@scudoai.com"
+  author: "wro.cpp -- Wroclaw C++ community"
+  email: "office@wro.cpp"
   date: "2026-12-01"

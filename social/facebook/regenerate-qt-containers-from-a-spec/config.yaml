@@ -7,6 +7,6 @@ size:
 
 project:
   name: "regenerate-qt-containers-from-a-spec"
-  author: "Filip Sajdak, Founder & CEO"
-  email: "office@scudoai.com"
+  author: "wro.cpp -- Wroclaw C++ community"
+  email: "office@wro.cpp"
   date: "2026-10-22"
