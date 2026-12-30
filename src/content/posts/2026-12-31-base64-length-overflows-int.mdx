@@ -1,0 +1,116 @@
+---
+title: "A base64 buffer size computed in int overflows at 1.6 GB"
+slug: "base64-length-overflows-int"
+pubDate: 2026-12-31
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [cpp, cpp26, integer-overflow, undefined-behavior, sanitizers, security]
+summary: "The usual base64 output size, 4 * ((len + 2) / 3) + 1, overflows int from 1,610,612,734 input bytes. My warning runs on GCC, Clang and MSVC said nothing about it, and UBSan reported it at run time. An OpenSSL advisory of 22 December lists an overflow of this class."
+draft: false
+relatedPosts: [handle-overflow-and-division-by-zero-without-ub, match-each-ub-case-to-a-checking-tool, accumulate-zero-truncates-doubles]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+The usual size of a padded base64 buffer is one line of arithmetic. Written with `int`, it overflows from 1,610,612,734 input bytes, about 1.6 GB. In my runs it then returned a negative size, and at the largest `int` a positive size that was too small.
+
+## In short
+
+- The formula `4 * ((len + 2) / 3) + 1` no longer fits in an `int` from 1,610,612,734 bytes.
+- My warning runs on GCC 16.2, GCC trunk, Clang 22.1 and MSVC reported no overflow.
+- UBSan on GCC 16.2 named both overflowing operations, without allocating a buffer.
+- Compute the size in `std::size_t` and report a result that does not fit.
+- OpenSSL lists a Low severity overflow of this class. Its fixed releases are scheduled for 26 January 2027.
+
+## What the OpenSSL advisory says
+
+The [advisory of 22 December 2026](https://openssl-library.org/news/secadv/20261222.txt) includes CVE-2026-121481, an integer overflow in `EVP_EncodeBlock`. It says an input length close to `INT_MAX` may overflow the output size calculation and write past the caller's buffer.
+
+The advisory rates it Low and says that no path for an attacker to trigger it has been identified. The application must itself pass such a length. It also says that an application which forwards an attacker-controlled length without its own bound check is exposed.
+
+| OpenSSL | status in the advisory |
+|---|---|
+| 4.1 | vulnerable, upgrade to 4.1.2 |
+| 4.0 | vulnerable, upgrade to 4.0.5 |
+| 3.5, 3.0, 1.1.1, 1.0.2 | not affected by this issue |
+
+The fixes are in the public repository. The releases are not out yet; the advisory schedules them for 26 January 2027. It credits Nicky Mouha with the report and the fix.
+
+The rest of this post is about the arithmetic, in my own code. I did not read or run OpenSSL's.
+
+## Where the int version breaks
+
+```cpp
+constexpr int encoded_length_int(int len) {
+    return 4 * ((len + 2) / 3) + 1;  // the example names these constants
+}
+```
+
+The result is about a third larger than the input, so it leaves the `int` range long before the input does. The last length that fits is 1,610,612,733. A concept can state that at compile time, because overflow is not allowed in a constant expression:
+
+```cpp
+template <int Len>
+concept fits_in_int =
+    requires { typename std::integral_constant<int, encoded_length_int(Len)>; };
+
+static_assert(fits_in_int<1'610'612'733>);
+static_assert(!fits_in_int<1'610'612'734>);
+```
+
+At run time there is no such check. I read the length through a `volatile` variable so the compiler could not fold the arithmetic:
+
+| `len` | `int` result on GCC 16.2 | size needed |
+|---|---|---|
+| 1,610,612,734 | -2147483647 | 2,147,483,649 |
+| 2,147,483,647 | 1431655769 | 2,863,311,533 |
+
+Signed overflow is undefined, so another build may print something else. The second row is the worse one. A negative number is visibly not a size. A positive one that is half of what is needed looks reasonable.
+
+## What the compilers said
+
+I compiled a file holding only the `int` formula, on Compiler Explorer on 2026-12-30:
+
+| compiler | options | overflow warning |
+|---|---|---|
+| GCC 16.2 | `-Wall -Wextra -Wconversion -Wsign-conversion -Wpedantic -Wstrict-overflow=5 -fanalyzer -O2` | none |
+| GCC trunk | `-Wall -Wextra -Wconversion -Wsign-conversion -Wpedantic -O2` | none |
+| Clang 22.1 | `-Weverything` without the C++98 groups, `-O2` | none |
+| MSVC, latest on CE | `/W4 /O2` | none |
+
+The sanitizer does see it. With `-fsanitize=signed-integer-overflow`, GCC 16.2 printed:
+
+```text
+/app/example.cpp:29:27: runtime error: signed integer overflow: 536870912 * 4 cannot be represented in type 'int'
+/app/example.cpp:29:35: runtime error: signed integer overflow: 2147483647 + 2 cannot be represented in type 'int'
+```
+
+The first line is the multiplication, at the smaller length. The second is the addition inside the parentheses, which only overflows near `INT_MAX`. The program still exits 0 unless you ask the sanitizer to trap.
+
+<GodboltEmbed id="G84394Yd6" gccOnly gccLabel="GCC 16.2" title="A base64 size in int and in std::size_t" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O2 -Wall -Wextra -fsanitize=signed-integer-overflow · runs live" />
+
+A sanitizer only reports what a run reaches. Keeping the size calculation in its own function lets a test pass it huge lengths without any large buffer.
+
+## Compute in std::size_t and report overflow
+
+Two changes are needed. Round up without adding to `len` first, and make each later step checked:
+
+```cpp
+constexpr std::optional<std::size_t> encoded_length(std::size_t len) {
+    const std::size_t groups = len / 3 + (len % 3 != 0);
+    const std::size_t chars = std::saturating_mul(groups, std::size_t{4});
+    const std::size_t total = std::saturating_add(chars, std::size_t{1});
+    if (total == std::numeric_limits<std::size_t>::max()) return std::nullopt;
+    return total;
+}
+```
+
+The C++26 draft's saturating functions clamp at the maximum value. A real encoded length can never equal the maximum of `std::size_t`, so that value safely means overflow. The functions are `constexpr`, so the results in the table are `static_assert`s in the example.
+
+Two compiler notes from my runs. Clang 22.1 with libc++ does not declare `saturating_mul`. The checked functions of `<stdckdint.h>` would also report overflow, but GCC 16.2 does not let `ckd_mul` run at compile time.
+
+If your interface takes or returns the length as an `int`, reject anything above 1,610,612,733 before the arithmetic. <PostLink slug="handle-overflow-and-division-by-zero-without-ub">The overflow post</PostLink> compares saturating, checked and trapping arithmetic. <PostLink slug="match-each-ub-case-to-a-checking-tool">A companion post</PostLink> lists which tool catches which case.
+
+The example and its outputs are in [`posts/00-news/2026-12-31-base64-length-overflows-int`](https://github.com/wrocpp/cpp26-reflection-examples/tree/5d31bd916e227935e839c019d529f7989ece30f4/posts/00-news/2026-12-31-base64-length-overflows-int).
