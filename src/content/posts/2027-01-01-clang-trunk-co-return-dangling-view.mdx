@@ -1,0 +1,127 @@
+---
+title: "Clang trunk warns when co_return hands out a view of a local"
+slug: "clang-trunk-co-return-dangling-view"
+pubDate: 2027-01-01
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [news, clang, cpp, coroutines, lifetime, safety, warnings]
+summary: "A coroutine that returns a view of its own local compiled quietly. Clang trunk now warns, if the promise marks the parameter of return_value as captured and -Wlifetime-safety is on. Clang 23.1 stays silent on the local. A generic promise that takes a reference gets warnings on correct code."
+draft: false
+relatedPosts: [clang-lifetime-safety-warnings, task-next-to-a-generator, generator-const-reference-lifetime]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+A coroutine builds a string, returns a view of it, and the caller reads freed memory. A change merged into Clang on 18 December 2026 reports that line at compile time. It needs one attribute in your promise type and one warning flag. Clang trunk has it, and Clang 23.1 does not.
+
+## In short
+
+- With the attribute and `-Wlifetime-safety`, Clang trunk warns on a returned local, on a view alias of a local and on a by-value parameter.
+- Without the attribute, or without the flag, trunk says nothing about the local.
+- Clang 23.1.0 and 23.1.8 were silent on the local and on the parameter.
+- With the attribute, a view of a temporary already warned on Clang 23.1, with no flag at all.
+- A promise that takes `const T&` and copies should not carry the attribute. Trunk then warns on correct code, even for an `int`.
+
+## The promise has to say it keeps the value
+
+The compiler cannot guess what a promise does with its argument. The attribute states it:
+
+```cpp
+struct promise_type {
+    std::string_view value{};
+    void return_value(std::string_view v [[clang::lifetime_capture_by_this]]) {
+        value = v;
+    }
+    // the other promise functions are unchanged
+};
+
+Task<std::string_view> greet() {
+    std::string local = "a greeting long enough to live on the heap";
+    co_return local;
+}
+```
+
+On Clang trunk the warning points at the last statement. Here it is without the file and line prefix:
+
+```text
+warning: stack memory associated with local variable 'local' is returned [-Wlifetime-safety-return-stack-addr]
+    co_return local;
+              ^~~~~
+note: returned here
+```
+
+The older spelling `lifetime_capture_by(this)` still works on trunk, with a deprecation warning. The attribute is described in [Clang's attribute reference](https://clang.llvm.org/docs/AttributeReference.html).
+
+## Why the view is dead
+
+A `co_return` statement calls `return_value` and then jumps to the final suspend point ([the standard's wording](https://eel.is/c++draft/stmt.return.coroutine)). The jump leaves the function body, so the local string is destroyed. The promise still holds its view.
+
+I ran the same coroutine under AddressSanitizer on Clang trunk. It reported `heap-use-after-free` with the attribute and without it. The attribute changes what the compiler can see, not what the program does.
+
+The example below runs the annotated version and shows both the warning and the report. Change the argument to `plain` to run the unannotated copy.
+
+<GodboltEmbed id="xE47s13Yf" compilerLabel="Clang trunk" title="co_return a view of a local: the warning and the sanitizer report" gcc_subtitle="x86-64 clang (trunk) · -std=c++23 -Wlifetime-safety -O1 -g -fsanitize=address · runs live" />
+
+## What each compiler reported
+
+Every row uses a promise with the attribute and `-std=c++23 -Wall -Wextra -Wlifetime-safety`.
+
+| what is returned | Clang trunk | Clang 23.1.0 and 23.1.8 |
+|---|---|---|
+| a local string | warns | silent |
+| a by-value parameter | warns | silent |
+| a temporary string | two warnings | one, `-Wdangling-capture` |
+| a string literal | silent | silent |
+
+In a separate run, a `string_view` that aliases the local also warned on trunk. Clang 22.1 does not know the attribute or the flag, and says so in two warnings.
+
+## The parameter warning needs a second look
+
+A by-value parameter does not die where the local does. The coroutine copies it into its frame, and the copy [outlives the promise object](https://eel.is/c++draft/dcl.fct.def.coroutine). So this read is fine:
+
+```cpp
+const Task task = echo(name);   // co_return name; inside
+print(task.get());              // the frame is still alive
+```
+
+AddressSanitizer stayed quiet on it, while trunk warned about `stack memory associated with parameter`. The same read after the task is destroyed is a use-after-free:
+
+```cpp
+const std::string_view after = echo(name).get();
+print(after);
+```
+
+So the warning points at a real risk, a view that outlives its task. Read its text loosely, because the storage is the coroutine frame. The [second example](https://godbolt.org/z/fP1vYG19e) runs the safe read. Set its argument to `bug` for the other one.
+
+## Do not put the attribute on a reference you copy
+
+A generic promise often takes its value by reference. I compared two templates that both store an owning copy:
+
+```cpp
+void return_value(T v        [[clang::lifetime_capture_by_this]]);  // quiet
+void return_value(const T& v [[clang::lifetime_capture_by_this]]);  // warns
+```
+
+With the second one, trunk warned on a returned local `int` and on a local `std::string`. Both programs are correct, and AddressSanitizer agreed. A forwarding reference `U&&` warned in the same way.
+
+The attribute is a claim about the object the parameter refers to. For a reference parameter that is the caller's object, and this promise does not keep it. Take `T` by value if you want the attribute.
+
+<GodboltEmbed id="7Y9cTbGqh" compilerLabel="Clang trunk" title="Two generic promises, one annotation each" gcc_subtitle="x86-64 clang (trunk) · -std=c++23 -Wlifetime-safety · runs live" />
+
+## What it does not cover
+
+- A promise without the attribute stays silent, however clearly it stores a view.
+- The released 23.1 line needs another tool here, such as a sanitizer run that reaches the read.
+- I did not try GCC or MSVC.
+- I did not test a lazy task, where the coroutine is resumed later.
+
+The <PostLink slug="clang-lifetime-safety-warnings">seven dangling cases from November</PostLink> show what the flag catches outside coroutines. Parameters that dangle in a lazy coroutine are a different trap, covered for <PostLink slug="generator-const-reference-lifetime">generators</PostLink> and for <PostLink slug="task-next-to-a-generator">tasks</PostLink>.
+
+## Run it yourself
+
+All runs were on Compiler Explorer on 30 December 2026, x86-64. Trunk reported 24.0.0git. Compiler Explorer served two builds that day, `b2a02fa0943d` and `9df31eddf421`, both after the change. Trunk is unreleased, so names and wording can still change.
+
+The change is [commit 5c2e82efea](https://github.com/llvm/llvm-project/commit/5c2e82efea366b13f49cb8d117eb27b3412aa9ad), from [pull request 249229](https://github.com/llvm/llvm-project/pull/249229). The four files and their outputs are in [`posts/00-news/2027-01-01-clang-trunk-co-return-dangling-view`](https://github.com/wrocpp/cpp26-reflection-examples/tree/c629cdc781e51421acdf6c13abf5451ed64caad9/posts/00-news/2027-01-01-clang-trunk-co-return-dangling-view).
