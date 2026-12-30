@@ -1,0 +1,148 @@
+---
+title: "A new GCC flag treats unextended classes as final"
+slug: "gcc-trunk-complete-class-hierarchy"
+pubDate: 2027-01-02
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [cpp, gcc, devirtualization, final, virtual-functions, news]
+summary: "GCC trunk has a new flag, -fcomplete-class-hierarchy, that removes the runtime check from some virtual calls. In a two-file program where a shared library derives from the class, the call returns 1 instead of 9, exits 0 and prints no warning."
+draft: false
+relatedPosts: [final-devirtualization, contracts-link-order-removes-a-check]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+GCC trunk has a new option, `-fcomplete-class-hierarchy`. It lets the optimizer treat a class as `final` when it sees nothing derived from it. In my test a shared library did derive from it, and the program printed 1 where 9 was correct.
+
+## In short
+
+- With `-fwhole-program` or `-flto`, the flag turns a guarded virtual call into a constant.
+- A class derived in a shared library is not seen. The call then runs the base function, with no diagnostic.
+- A static library built without LTO does the same, so a plug-in is not the only risk.
+- Writing `final` gets the same code, and the compiler checks it.
+- The flag is on GCC trunk (17.0.0). GCC 16.2 rejects it.
+
+## One flag, one branch less
+
+The [commit](https://github.com/gcc-mirror/gcc/commit/45922c0122) by Martin Jambor landed on 18 December 2026. Take a class with one virtual function and nothing derived from it:
+
+```cpp
+struct Handler {
+    virtual int priority() const { return 1; }
+    virtual ~Handler() = default;
+};
+
+[[gnu::noipa]] int ask(const Handler& handler) { return handler.priority(); }
+```
+
+The `noipa` attribute makes GCC compile `ask` as if the object could come from anywhere. With `-O2 -fwhole-program`, trunk guesses the target and still checks it at run time:
+
+```asm
+ask(Handler const&):
+        mov     rax, QWORD PTR [rdi]
+        mov     rax, QWORD PTR [rax]
+        cmp     rax, OFFSET FLAT:Handler::priority() const
+        jne     .L7
+        mov     eax, 1
+        ret
+.L7:
+        jmp     rax
+```
+
+Add `-fcomplete-class-hierarchy` and the check is gone:
+
+```asm
+ask(Handler const&):
+        mov     eax, 1
+        ret
+```
+
+The link below opens both builds side by side.
+
+<GodboltEmbed id="nsEzWsdhx" gccOnly gccLabel="GCC trunk" title="The same call without and with the flag" gcc_subtitle="x86-64 GCC trunk · -O2 -fwhole-program, with and without -fcomplete-class-hierarchy · assembly view" />
+
+A class that already has a derived class in view keeps its check. Without `-fwhole-program` or `-flto` the flag changed nothing in my single-file run.
+
+## When the guess is wrong
+
+Now derive from `Handler` in another file and build that file into a shared library. Its `from_library` function returns the derived object:
+
+```cpp
+struct UrgentHandler : Handler {
+    int priority() const override { return 9; }
+};
+```
+
+The program asks a local object and the library's object for their priority:
+
+```cpp
+const Handler local{};
+std::println("local {}, from the library {}", ask(local), ask(from_library()));
+```
+
+Built without the flag, it prints the correct line:
+
+```text
+local 1, from the library 9
+```
+
+Built with the flag, it prints this and exits 0:
+
+```text
+local 1, from the library 1
+```
+
+Neither the build nor the run reported anything. The object really is an `UrgentHandler`, and its override never runs.
+
+<GodboltEmbed id="fqqsddaP3" gccOnly gccLabel="GCC trunk" title="Without the flag: the library override runs" gcc_subtitle="x86-64 GCC trunk · CMake · target checked · -O2 -fwhole-program · runs live" />
+
+<GodboltEmbed id="TK5o38s53" gccOnly gccLabel="GCC trunk" title="With the flag: the base function runs instead" gcc_subtitle="x86-64 GCC trunk · CMake · target assumed · adds -fcomplete-class-hierarchy · runs live" />
+
+## Which libraries GCC cannot see
+
+The [option's manual text](https://github.com/gcc-mirror/gcc/commit/45922c0122) warns of "unexpected results if there eventually happen to be descendants, for example from dynamically loaded plug-in". I did not test `dlopen`. I linked the library at build time, in several ways:
+
+| library | program | answer |
+|---|---|---|
+| shared, no LTO | either | 1 |
+| static, no LTO | either | 1 |
+| static, LTO | LTO | 9 |
+
+In the program column, "either" means one build with `-fwhole-program` and one with `-flto`. "LTO" means the second of those. The answer is what the library's object returned with the flag on.
+
+Every row printed 9 without the flag. In the table's builds, the libraries used `-O2`. Only the archive built with LTO took part in the program's link-time optimisation, and only there did GCC account for the derived class. A prebuilt archive from a vendor or another team is the same trap as a plug-in.
+
+The `-flto` rows depend on one more thing. They failed only when the program also created a `Handler` of its own, as the example does. Without that object they printed 9. The `-fwhole-program` builds printed 1 either way.
+
+So do not use the flag if any code outside that optimisation can derive from your classes. That includes plug-ins, shared libraries with extension points and prebuilt archives.
+
+## Say final instead
+
+Writing `final` on the class gives the same constant, and the compiler enforces it. A later derived class stops its own build. This is GCC 16.2:
+
+```text
+error: cannot derive from 'final' base 'Handler' in derived type 'UrgentHandler'
+```
+
+That check works when the derived class is compiled against the header that says `final`.
+
+To find candidates, GCC has had a warning for this. On the same single file, `-fwhole-program -Wsuggest-final-types` reports:
+
+```text
+warning: Declaring type 'struct Handler' final would enable devirtualization of 1 call
+```
+
+The warning rests on what GCC can see, so read each hit before you act. The <PostLink slug="final-devirtualization">earlier post on final</PostLink> shows the assembly on a released compiler.
+
+## Why GCC has it at all
+
+The commit message gives the reasons. You can measure whether marking classes `final` is worth it, or skip the marking in a program with no plug-ins. Jambor reports a 5.5% speed-up on the SPEC CPU 2026 benchmark `710.omnetpp_r`, with `-Ofast -flto` on a Zen 5 machine. I did not run it. The message also compares the option to LLVM's `-fwhole-program-vtables`, which I did not test.
+
+The option is off by default. A related trap, where link order changes what a program does, is in <PostLink slug="contracts-link-order-removes-a-check">the contracts link-order post</PostLink>.
+
+---
+
+**Source and runs.** [GCC commit 45922c0122](https://github.com/gcc-mirror/gcc/commit/45922c0122). All trunk results are from Compiler Explorer on 30 December 2026, x86-64, GCC 17.0.0 (experimental) of that date. The trunk links track the newest build, so later output can differ. The example and the build of each table row are in [`posts/00-news/2027-01-02-gcc-trunk-complete-class-hierarchy`](https://github.com/wrocpp/cpp26-reflection-examples/tree/1f2a42754ab110871a4d910513092d71c3be3f57/posts/00-news/2027-01-02-gcc-trunk-complete-class-hierarchy).
