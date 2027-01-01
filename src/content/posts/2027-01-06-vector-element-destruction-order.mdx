@@ -26,7 +26,7 @@ I put three objects in a `std::vector` and let it go out of scope. With libstdc+
 
 ## What happened in Node.js
 
-The [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) rates CVE-2026-143945 critical. Malformed, deeply nested input makes `JSON.parse` throw, and memory stays corrupted afterwards. It affects Node.js 26 up to 26.15.0 and early 27 alphas. Upgrade to 26.15.1. The advisory credits Tyler Nighswander, in collaboration with Claude and Anthropic Research, for the report.
+The [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) rates CVE-2026-143945 critical. Malformed, deeply nested input makes `JSON.parse` throw, and memory stays corrupted afterwards. It affects Node.js 26 up to 26.15.0, and the 27 alphas up to 27.0.0-alpha.0.3.0. Upgrade to 26.15.1, or to 27.0.0-alpha.0.4.0 on the alpha line. The advisory credits Tyler Nighswander, in collaboration with Claude and Anthropic Research, for the report.
 
 The fix is a backport of one [V8 commit](https://chromium.googlesource.com/v8/v8/+/c00d450dc6098c50b94569ec8ae8a5c0ca77cb7f). Its message says the change guarantees that handle scopes are "always popped in LIFO order on early returns". A [handle scope](https://github.com/v8/v8/blob/main/include/v8-local-handle.h) is a stack object that owns the V8 handles created while it is open.
 
