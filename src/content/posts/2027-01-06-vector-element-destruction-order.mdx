@@ -1,0 +1,144 @@
+---
+title: "A vector does not promise a destruction order"
+slug: "vector-element-destruction-order"
+pubDate: 2027-01-06
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [cpp, raii, stl, security, addresssanitizer]
+summary: "Three elements in a std::vector were destroyed 1 2 3 with libstdc++ and MSVC, and 3 2 1 with libc++. A critical Node.js flaw in JSON.parse was fixed by popping such a stack from the back. The draft standard gives no order."
+draft: false
+relatedPosts: [raii-scope-guards, thread-member-declared-before-its-counter, pmr-lifetime]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+import PostLink from '../../components/PostLink.astro';
+
+I put three objects in a `std::vector` and let it go out of scope. With libstdc++ and with MSVC they were destroyed 1, 2, 3. With libc++ they were destroyed 3, 2, 1. Code that needs last-in first-out cleanup is correct on only one of those.
+
+## In short
+
+- The draft standard says a vector destroys its elements. It does not say in which order.
+- Scope guards kept in a vector can restore state in the wrong order after an early return.
+- V8 fixed a critical `JSON.parse` flaw in Node.js 26 by popping such a stack from the back.
+- Write the order yourself: call `pop_back` until the vector is empty.
+
+## What happened in Node.js
+
+The [Node.js advisory](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) rates CVE-2026-143945 critical. Malformed, deeply nested input makes `JSON.parse` throw, and memory stays corrupted afterwards. It affects Node.js 26 up to 26.15.0 and early 27 alphas. Upgrade to 26.15.1. The advisory credits Tyler Nighswander, in collaboration with Claude and Anthropic Research, for the report.
+
+The fix is a backport of one [V8 commit](https://chromium.googlesource.com/v8/v8/+/c00d450dc6098c50b94569ec8ae8a5c0ca77cb7f). Its message says the change guarantees that handle scopes are "always popped in LIFO order on early returns". A [handle scope](https://github.com/v8/v8/blob/main/include/v8-local-handle.h) is a stack object that owns the V8 handles created while it is open.
+
+The parser kept one such scope per open bracket, inside a vector of saved states. In the [old code](https://chromium.googlesource.com/v8/v8/+/1ef9728474a7d385d7c5a3b8035ea3df9dca77f8/src/json/json-parser.cc), one error path popped that vector by hand. Other error paths returned directly and left the rest to the vector. The new class does the popping in its destructor:
+
+```cpp
+~JsonContinuations() {
+  while (!stack_.empty()) {
+    Pop();
+  }
+}
+```
+
+The advisory and the commit message do not mention the C++ standard library. A third-party [write-up on CVEReports](https://cvereports.com/reports/CVE-2026-143945) says builds against libstdc++, such as the official Linux binaries, are the ones hit. I did not confirm that, and I did not run Node.js. MSVC's vector also destroyed front to back in my runs below, so do not read this as "other platforms are safe".
+
+## The same shape in a small program
+
+Each guard below saves the "top" pointer on entry and restores it on exit. The parser opens one guard per bracket and returns early on anything else.
+
+```cpp
+template <class Scopes>
+bool parse(Chain& chain, std::string_view input) {
+    Scopes scopes{};
+    for (const char symbol : input) {
+        if (symbol != '[') {
+            return false;
+        }
+        scopes.emplace_back(chain);
+    }
+    return true;
+}
+```
+
+The input is `[[[?`, so three guards are open at the early return. The first run uses a plain `std::vector<Scope>`. The second uses a wrapper that pops from the back. GCC 16.2 with libstdc++ prints:
+
+```text
+std::vector<Scope>: accepted=false, top is a destroyed frame
+LifoScopes: accepted=false, top is empty
+```
+
+The oldest guard closed first and restored an empty chain. The newer guards then overwrote it with pointers to frames that were already gone.
+
+<GodboltEmbed id="6eaPjz4jK" gccOnly gccLabel="GCC 16.2" title="libstdc++: top is left on a destroyed frame" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O1 · runs live" />
+
+The same file on Clang 22.1 with libc++ leaves the chain empty on both lines. With libstdc++, Clang 22.1 behaves like GCC. The library decides, not the compiler.
+
+<GodboltEmbed id="9PW88W3x1" compilerLabel="Clang 22.1 + libc++" title="libc++: both versions leave top empty" gcc_subtitle="x86-64 Clang 22.1 · -std=c++26 -O1 -stdlib=libc++ · runs live" />
+
+## What AddressSanitizer says
+
+A dangling pointer is silent until something reads it. Run the program with the argument `read`, and it reads the depth stored in the top frame. With `-fsanitize=address` on GCC 16.2, that run stops with these lines first:
+
+```text
+==2==ERROR: AddressSanitizer: heap-use-after-free on address 0x78e1d95e0058 ...
+READ of size 4 at 0x78e1d95e0058 thread T0
+```
+
+The libc++ build with Clang 22.1 has nothing to read and exits 0.
+
+<GodboltEmbed id="KPa991d9P" gccOnly gccLabel="GCC 16.2" title="AddressSanitizer reports the read" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O1 -g -fsanitize=address · argument read · runs live" />
+
+## What each library did
+
+I printed the order for a few operations on 28 December 2026:
+
+| operation | libstdc++ (GCC 16.2) | libc++ (Clang 22.1) | MSVC 14.51 |
+|---|---|---|---|
+| vector destructor | 1 2 3 | 3 2 1 | 1 2 3 |
+| vector `clear` | 1 2 3 | 3 2 1 | 1 2 3 |
+| vector `pop_back` loop | 3 2 1 | 3 2 1 | 3 2 1 |
+| deque destructor | 1 2 3 | 1 2 3 | 3 2 1 |
+| list destructor | 1 2 3 | 1 2 3 | 1 2 3 |
+| `std::array` destructor | 3 2 1 | 3 2 1 | 3 2 1 |
+
+No two columns agree on both vector and deque. These are observations of those versions, not promises.
+
+<GodboltEmbed id="qq74GesE8" gccOnly gccLabel="GCC 16.2" title="Print the destruction order" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O1 · runs live" />
+
+## What the draft says
+
+For any container, the [draft](https://eel.is/c++draft/container.reqmts), read on 28 December 2026, says its destructor "Destroys every element of a". I found no sentence there, or in the vector clause, that orders those calls.
+
+Two neighbouring cases do have an order. Elements of a built-in array are destroyed "in reverse order of their construction" ([class.dtor](https://eel.is/c++draft/class.dtor)), which is what `std::array` wraps. Class members are destroyed in reverse order too.
+
+The difference between libraries is old news to the committee. Minutes in [LWG 2160](https://cplusplus.github.io/LWG/issue2160), about `resize`, note a conflict with what libstdc++ did and libc++ did not. The resolution removed wording that implied an order.
+
+## What to do
+
+1. Do not let a container's destructor close resources that must nest. Locks, scopes, transactions and arena marks are examples.
+2. If they must live in a container, own that container in a class and pop from the back:
+
+```cpp
+class LifoScopes {
+public:
+    LifoScopes() = default;
+    LifoScopes(const LifoScopes&) = delete;
+    LifoScopes& operator=(const LifoScopes&) = delete;
+    ~LifoScopes() {
+        while (!scopes_.empty()) {
+            scopes_.pop_back();
+        }
+    }
+    void emplace_back(Chain& chain) { scopes_.emplace_back(chain); }
+
+private:
+    std::vector<Scope> scopes_;
+};
+```
+
+3. Remember the other ways elements die. `clear` and `erase` had the same split as the destructor in my runs.
+4. Run your error paths under AddressSanitizer, on the standard library you ship.
+
+Guards that are plain local variables need none of this, because they close in reverse order. <PostLink slug="raii-scope-guards">The scope guard post</PostLink> covers them. <PostLink slug="thread-member-declared-before-its-counter">Member order</PostLink> has its own trap.
+
+Both programs, their outputs and the build lines are in [`posts/00-news/2027-01-06-vector-element-destruction-order`](https://github.com/wrocpp/cpp26-reflection-examples/tree/29826fd0fb01501fd4122c058f3c323dd2a277a4/posts/00-news/2027-01-06-vector-element-destruction-order).
