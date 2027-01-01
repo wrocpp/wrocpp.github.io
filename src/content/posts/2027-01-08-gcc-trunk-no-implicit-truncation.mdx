@@ -26,7 +26,7 @@ GCC's development branch now warns, with no flags, when a value of a marked 64-b
 
 ## A length that comes back as 16
 
-The OpenSSL [advisory of 1 December 2026](https://openssl-library.org/news/secadv/20261201.txt) includes CVE-2026-120667, rated Moderate. A cached encoding longer than `INT_MAX` was reported through an `int`, so the caller allocated a small buffer. The later copy then wrote past it. The advisory says the input must be at least 4 GiB, and names 4.1.1 and 4.0.4 as the fixed versions.
+The OpenSSL [advisory of 1 December 2026](https://openssl-library.org/news/secadv/20261201.txt) includes CVE-2026-120667, rated Moderate. A cached encoding longer than `INT_MAX` was reported through an `int`, so the caller allocated a small buffer. The later copy then wrote past it. The advisory says the input must be at least 4 GiB, on a platform with a 64-bit `long`. It names 4.1.1 and 4.0.4 as the fixed versions.
 
 In [OpenSSL 4.1.0](https://github.com/openssl/openssl/blob/openssl-4.1.0/crypto/asn1/tasn_utl.c) the line is `*len = enc->len;`. It writes a `long` field through a pointer to `int`. My example copies that shape, with the field's type marked:
 
