@@ -1,0 +1,93 @@
+---
+title: "A crafted input makes std::sort read quadratically many bytes"
+slug: "std-sort-untrusted-strings"
+pubDate: 2027-01-10
+author: filip-sajdak
+language: en
+kind: short
+audience: working-cpp
+tags: [cpp, security, std-sort, algorithms, strings, libstdcxx, libcxx]
+summary: "std::sort bounds how many comparisons it makes, not what each one costs. On GCC 16.2 a crafted order of 49 KB of strings makes it read 201 million bytes, against 218 thousand for the same strings shuffled. Cap the length of keys you did not create."
+draft: false
+relatedPosts: [hardened-stdlib-turn-it-on, google-benchmark-on-ce]
+---
+
+import GodboltEmbed from '../../components/GodboltEmbed.astro';
+
+`std::sort` promises a bound on the number of comparisons. It promises nothing about what one comparison costs, and comparing two strings can read the whole of both. On GCC 16.2, 49 KB of strings in a crafted order made `std::sort` read 201 million bytes. The same strings shuffled needed 218 thousand.
+
+## In short
+
+- In heapsort, two equal long strings can be compared about once for every short string.
+- Each time the input doubles, the bytes read grow four times. The number of comparisons only slightly more than doubles.
+- The [slow-sort repository](https://github.com/tczajka/slow-sort) by tczajka reports hours of sorting for 100 MB files built this way.
+- `std::stable_sort` on the same strings read bytes in step with the input. The standard does not promise that.
+- For keys that someone else chooses, cap their length before you sort.
+
+## What the slow-sort author measured
+
+The repository's commits are dated 16 to 18 December 2026. Its files are 100 MB of text, one string per line. The author calls the result quadratically slow. These are the author's timings on one CPU; I did not repeat them.
+
+| sorter | build, from the Makefile | time on its slow file |
+| --- | --- | --- |
+| GNU `sort` | | 3.21 s and 3.35 s |
+| libstdc++ `std::sort` | `g++-16 -O2` | 4 h 1 min |
+| libc++ `std::sort` | `clang++-23 -stdlib=libc++ -O2` | 8 h 27 min |
+
+The same README also reports 1 hour 10 minutes for Rust's `sort_unstable`, with a different construction.
+
+## Why two strings are enough
+
+The mechanism below is as the comments in the slow-sort generator describe it. My runs confirm only the count of long pairs.
+
+`std::sort` in both libraries is an introsort. It runs a quicksort, and when the recursion gets too deep it hands the remaining range to heapsort. A chosen input order can force that switch.
+
+The second half is the heapsort itself. The author puts two equal long strings among many short ones. The two longs end up as neighbouring leaves of the heap. The bottom-up heapsort in these libraries walks to a leaf on every removal, and there it compares the two siblings. The short strings are all equal, so the walk takes the same edge every time. Two equal strings differ nowhere, so each of those comparisons reads both to the end.
+
+So the work is the number of short strings times the length of the long ones. Both grow with the file.
+
+## The heapsort phase on its own
+
+My first program skips the quicksort. It builds a heap and sorts it with `std::make_heap` and `std::sort_heap`, so it shows the fallback phase alone. The input holds `n` one-byte strings and two equal strings of length `n`. The comparator counts the bytes it had to look at. Nothing is timed.
+
+These are the rows from GCC 16.2 with libstdc++. The last two columns count bytes.
+
+| input | comparisons | long against long | heapsort bytes | stable_sort bytes |
+| --- | --- | --- | --- | --- |
+| 6144 | 23547 | 2019 | 4156440 | 17417 |
+| 12288 | 51194 | 4064 | 16693274 | 36873 |
+| 24576 | 110585 | 8157 | 66924572 | 77828 |
+| 49152 | 237560 | 16346 | 268034078 | 163851 |
+
+The comparisons and long-pair columns belong to the heapsort. Clang 22.1 with libc++ shows the same growth: 268681217 bytes on the last row, with exactly one long pair per short string. That build is [on Compiler Explorer](https://godbolt.org/z/6h3W1WGT7).
+
+<GodboltEmbed id="reE9fddje" gccOnly gccLabel="GCC 16.2" title="Bytes compared by heapsort and stable_sort on two long strings" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O2 · runs live" />
+
+## The same through std::sort
+
+The second program calls `std::sort` and nothing else. It lays the strings out so that libstdc++'s median-of-3 pivot removes only two elements per level. The layout follows the technique in slow-sort, and it depends on libstdc++. I did not build one for libc++.
+
+| input | crafted comparisons | crafted bytes | shuffled bytes |
+| --- | --- | --- | --- |
+| 6236 | 70925 | 3162294 | 22304 |
+| 12388 | 153474 | 12615012 | 47478 |
+| 24684 | 330751 | 50394653 | 101666 |
+| 49268 | 709764 | 201451190 | 218200 |
+
+On the last row the crafted order costs 3.8 times as many comparisons as the shuffled one, which made 185160. Both counts a little more than double per row. The bytes differ by a factor of over 900. GCC trunk printed the same crafted rows on 2026-12-28.
+
+<GodboltEmbed id="nb3oM6dGo" gccOnly gccLabel="GCC 16.2" title="std::sort on the same strings, crafted and shuffled" gcc_subtitle="x86-64 GCC 16.2 · -std=c++26 -O2 · runs live" />
+
+## What the standard bounds
+
+The C++26 draft gives [`std::sort`](https://eel.is/c++draft/sort) a complexity of O(N log N) comparisons and projections. For [`std::sort_heap`](https://eel.is/c++draft/sort.heap) it says at most 2N log N comparisons. Neither counts the work inside a comparison, so both libraries can meet these bounds on this input.
+
+I found no upstream report about this in GCC Bugzilla or the LLVM issue tracker on 2026-12-28. The search was by keyword, so a report under other words could exist.
+
+## What to do with untrusted keys
+
+- **Cap the length.** With keys of at most `C` bytes, no comparison reads more than `C` of them.
+- **Consider a merge sort.** A merge step makes one comparison for each element it writes. That comparison reads no further than the written element, plus one byte. So one merge pass stays near the input size. `std::stable_sort` behaved this way here, but the draft only [counts its comparisons](https://eel.is/c++draft/stable.sort).
+- **Do not rely on a length or hash prefix.** Ordering by length and hash first changes the order. It also does not save two equal long strings. They tie on both, so a comparator that then checks bytes still reads them all.
+
+The programs and their outputs are in [the examples folder](https://github.com/wrocpp/cpp26-reflection-examples/tree/main/posts/00-news/2027-01-10-std-sort-untrusted-strings). Everything here ran on Compiler Explorer on 2026-12-28.
