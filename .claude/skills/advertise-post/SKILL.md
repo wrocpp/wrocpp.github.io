@@ -107,6 +107,8 @@ For each platform in {linkedin, facebook}:
 
 ```
 brand-gen init social/linkedin-post social/<platform>/<slug> --dir .
+# The scaffold README skips inject.sh, so it does not describe this card.
+rm social/<platform>/<slug>/README.md
 ```
 
 (Both LinkedIn and Facebook use the same square 1200x1200 template; Facebook accepts the same aspect.)
@@ -340,6 +342,7 @@ delete the card directory and re-init from scratch:
 cp social/linkedin/<slug>/{content.md,config.yaml,caption.md} /tmp/
 rm -rf social/linkedin/<slug>
 brand-gen init social/linkedin-post social/linkedin/<slug> --dir .
+rm social/linkedin/<slug>/README.md
 cp /tmp/{content.md,config.yaml,caption.md} social/linkedin/<slug>/
 ( cd social/linkedin/<slug> \
   && brand-gen build \
